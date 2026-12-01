@@ -47,6 +47,15 @@ export interface ComparisonNode extends Owner {
 	branch?: string;
 	/** Next / Previous File stay inside it */
 	scope?: boolean;
+	/** the files whose base side has conflict markers (the base is a replay that conflicted there) */
+	conflicts?: ReadonlySet<string>;
+	/**
+	 * the base is `tip`'s changes since `oldBase` replayed onto `newBase`: the three sides a file
+	 * of it has in the merge editor
+	 */
+	replay?: { oldBase: string; newBase: string; newBaseLabel: string; tip: string; tipLabel: string };
+	/** said in place of "No changes" */
+	emptyLabel?: string;
 }
 
 export interface GroupNode extends NodeBase {
@@ -135,13 +144,18 @@ async function load(node: Node, settings: Settings): Promise<Node[]> {
 		case 'comparison':
 		case 'commit': {
 			const changes = await changedFiles(node.git, node.cmp.base, node.cmp.head);
+			if (node.kind === 'comparison' && node.conflicts) {
+				for (const c of changes) {
+					c.conflict = node.conflicts.has(c.oldPath ?? c.path) || node.conflicts.has(c.path) || undefined;
+				}
+			}
 			const files = fileNodes(node, changes, settings.layout);
 			const nodes: Node[] = [];
 			if (node.kind === 'comparison' && node.commits) {
 				nodes.push({ kind: 'group', id: `${node.id}/commits`, parent: node, label: 'Commits', git: node.git, root: node.root, range: node.commits, scope: true });
 			}
 			if (files.length === 0) {
-				nodes.push(message(`${node.id}/empty`, 'No changes', { parent: node }));
+				nodes.push(message(`${node.id}/empty`, (node.kind === 'comparison' && node.emptyLabel) || 'No changes', { parent: node }));
 			}
 			return [...nodes, ...files];
 		}

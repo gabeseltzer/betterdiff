@@ -109,6 +109,17 @@
 				"icon": "$(go-to-file)"
 			},
 			{
+				"command": "betterdiff.openMergeEditor",
+				"title": "Open in Merge Editor",
+				"category": "Better Diff"
+			},
+			{
+				"command": "betterdiff.toggleConflictView",
+				"title": "Toggle Opening Conflicts in Merge Editor / Diff",
+				"category": "Better Diff",
+				"icon": "$(merge)"
+			},
+			{
 				"command": "betterdiff.nextFile",
 				"title": "Next File",
 				"category": "Better Diff",
@@ -175,6 +186,10 @@
 				},
 				{
 					"command": "betterdiff.openWorkingFile",
+					"when": "betterdiff.diffActive"
+				},
+				{
+					"command": "betterdiff.openMergeEditor",
 					"when": "false"
 				},
 				{
@@ -254,13 +269,28 @@
 					"command": "betterdiff.toggleMoves",
 					"when": "view == betterdiff.branch",
 					"group": "2_moves"
+				},
+				{
+					"command": "betterdiff.toggleConflictView",
+					"when": "view == betterdiff.branch",
+					"group": "3_conflicts"
 				}
 			],
 			"view/item/context": [
 				{
 					"command": "betterdiff.openWorkingFile",
-					"when": "view =~ /^betterdiff\\./ && viewItem == betterdiff.file",
+					"when": "view =~ /^betterdiff\\./ && viewItem =~ /^betterdiff\\.file/",
 					"group": "inline"
+				},
+				{
+					"command": "betterdiff.openMergeEditor",
+					"when": "view == betterdiff.branch && viewItem == betterdiff.file.merge",
+					"group": "1_open@1"
+				},
+				{
+					"command": "betterdiff.openFile",
+					"when": "view == betterdiff.branch && viewItem == betterdiff.file.merge",
+					"group": "1_open@2"
 				},
 				{
 					"command": "betterdiff.copySha",
@@ -301,6 +331,11 @@
 				}
 			],
 			"editor/title": [
+				{
+					"command": "betterdiff.openWorkingFile",
+					"when": "betterdiff.diffActive",
+					"group": "navigation@-22"
+				},
 				{
 					"command": "betterdiff.previousFile",
 					"when": "betterdiff.diffActive",
@@ -399,6 +434,19 @@
 					"default": "oldestFirst",
 					"markdownDescription": "The order Next / Previous Commit walk the commits in, and the order of the commits listed under a branch in the Stack view. Oldest first is the order to walk a branch in. The Commits view always draws its graph newest first."
 				},
+				"betterdiff.conflicts.openIn": {
+					"type": "string",
+					"enum": [
+						"mergeEditor",
+						"diff"
+					],
+					"enumDescriptions": [
+						"The three-way merge editor: the base branch and what was pushed, with the file on disk as the result.",
+						"The side-by-side diff: the conflict markers on the left, how they were resolved on the right."
+					],
+					"default": "mergeEditor",
+					"markdownDescription": "What a click opens on a file marked `⚠ conflict` in the rebased comparison of the Branch view. The other one is in the file's context menu. Next / Previous File always open the diff."
+				},
 				"betterdiff.stack.useGitHubCli": {
 					"type": "boolean",
 					"default": true,
@@ -407,7 +455,7 @@
 				"betterdiff.moves.enabled": {
 					"type": "boolean",
 					"default": true,
-					"markdownDescription": "Dim code that only moved (like `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`), within a file and between files."
+					"markdownDescription": "Dim code that only moved (like `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`) from one file to another. Moves within a file are left to VS Code's own `diffEditor.experimental.showMoves`."
 				},
 				"betterdiff.moves.minLines": {
 					"type": "integer",

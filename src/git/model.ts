@@ -17,6 +17,8 @@ export interface FileChange {
 	added?: number;
 	deleted?: number;
 	binary?: boolean;
+	/** the base side is a replay that conflicted in this file, and has the conflict markers in it */
+	conflict?: boolean;
 }
 
 export interface Commit {
@@ -29,7 +31,7 @@ export interface Commit {
 	parents: string[];
 }
 
-/** Two points to diff: `base` is a commit (or EMPTY_TREE), `head` a commit or WORKING_TREE. */
+/** Two points to diff: `base` is a commit or a tree (EMPTY_TREE, a replay), `head` a commit or WORKING_TREE. */
 export interface Comparison {
 	base: string;
 	head: string;
@@ -94,6 +96,28 @@ export async function aheadBehind(git: Git, remote: string, local: string): Prom
 	const out = await tryRun(git, ['rev-list', '--left-right', '--count', `${remote}...${local}`]);
 	const [behind, ahead] = (out ?? '0\t0').trim().split(/\s+/).map(Number);
 	return { ahead: ahead || 0, behind: behind || 0 };
+}
+
+export interface Replay {
+	/** the tree the replay ends at */
+	tree: string;
+	/** the files it conflicted in: they have conflict markers in the tree */
+	conflicts: string[];
+}
+
+/**
+ * What `tip` changed since `oldBase`, carried onto `newBase`: the tree a rebase of it would end
+ * at, were it done in one step. Nothing is checked out and no ref moves; the tree is only written
+ * to the object database. Undefined when git can't (it takes git 2.40).
+ */
+export async function replayedTree(git: Git, oldBase: string, newBase: string, tip: string): Promise<Replay | undefined> {
+	try {
+		const out = await git.run(['merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', `--merge-base=${oldBase}`, newBase, tip], [1]);
+		const [tree, ...conflicts] = out.split('\0').filter(Boolean);
+		return /^[0-9a-f]{40,64}$/.test(tree ?? '') ? { tree, conflicts: [...new Set(conflicts)] } : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 const DIFF = ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules', '--find-renames', '-z'];

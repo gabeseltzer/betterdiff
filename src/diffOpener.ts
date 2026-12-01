@@ -2,7 +2,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { type ContentProvider, emptyUri, revUri } from './content';
-import { WORKING_TREE } from './git/model';
+import { WORKING_TREE, short } from './git/model';
 import { type MoveIndex, annotationAt, lineSpan } from './moves/annotate';
 import type { DecoratedSide, MoveDecorator, Side } from './moves/decorator';
 import type { CommitNode, ComparisonNode, FileNode } from './views/nodes';
@@ -85,6 +85,30 @@ export class DiffOpener implements vscode.Disposable {
 				this.decorator.register(left, right, node, moves.left.get(change.oldPath ?? change.path) ?? [], moves.right.get(change.path) ?? []);
 			}
 		}, () => { });
+	}
+
+	/**
+	 * A file of a replayed comparison in the three-way merge editor: the base branch's side and the
+	 * pushed side over their common ancestor, with the file on disk as the result, where each
+	 * conflict shows which side it was resolved to. False when the file has no three sides.
+	 */
+	async merge(node: FileNode): Promise<boolean> {
+		const { change, owner } = node;
+		const replay = owner.kind === 'comparison' ? owner.replay : undefined;
+		const output = vscode.Uri.file(path.join(owner.root, change.path));
+		if (!replay || change.binary || !await vscode.workspace.fs.stat(output).then(() => true, () => false)) {
+			return false;
+		}
+		const at = (rev: string) => revUri(owner.root, rev, change.oldPath ?? change.path, 'merge');
+		// The workbench's own command, as the built-in Git extension opens a conflicted file: there
+		// is no public API for the merge editor.
+		await vscode.commands.executeCommand('_open.mergeEditor', {
+			base: at(replay.oldBase),
+			input1: { uri: at(replay.newBase), title: replay.newBaseLabel, description: short(replay.newBase) },
+			input2: { uri: at(replay.tip), title: replay.tipLabel, description: 'as pushed' },
+			output,
+		});
+		return true;
 	}
 
 	/** The file whose diff is in front in the active editor group. */

@@ -1,7 +1,7 @@
 // The top-level nodes of the three views. No vscode import.
 import type { Git } from '../git/exec';
 import type { PullRequest } from '../git/github';
-import { WORKING_TREE, aheadBehind, baseBranch, branchRef, commitComparison, currentBranch, graphLog, localStackParents, mergeBase, resolve, short, upstreamOf } from '../git/model';
+import { WORKING_TREE, aheadBehind, baseBranch, branchRef, commitComparison, currentBranch, graphLog, localStackParents, mergeBase, replayedTree, resolve, short, upstreamOf } from '../git/model';
 import { LANE_COLORS, type LaneColor } from '../lanes';
 import { type StackLayer, buildStack, mergeLinks } from '../stack';
 import { type CommitNode, type ComparisonNode, type MessageNode, type Node, type Settings, message, uncommittedNode } from './nodes';
@@ -83,6 +83,36 @@ export async function branchRoots(ctx: RootContext): Promise<Node[]> {
 			tooltip: `What differs between ${upstream} (left) and ${head.name} (right): ${ahead} to push, ${behind} to pull`,
 			cmp: { base: upstreamSha, head: head.head, baseLabel: upstream, headLabel: head.headLabel },
 		});
+		// The branch was rebased since it was pushed: the comparison above is full of what the base
+		// branch brought in. Against the pushed commits replayed onto the new fork point, only what
+		// the rebase itself changed is left: conflict resolutions, and edits made since.
+		// The same goes for a branch the base branch was merged into: it is only ahead of what was
+		// pushed, and the replay is that merge as git alone would do it. Either way the fork point
+		// moved, which is what tells both from a branch that just has new commits.
+		const oldFork = base && fork && ahead > 0 ? await mergeBase(git, base, upstreamSha) : undefined;
+		const replay = base && fork && oldFork && oldFork !== fork ? await replayedTree(git, oldFork, fork, upstream) : undefined;
+		if (base && fork && replay) {
+			const n = replay.conflicts.length;
+			const merged = behind === 0;
+			const rebased = merged ? `${upstream} with ${base} merged` : `${upstream} rebased`;
+			nodes.push({
+				kind: 'comparison', id: 'branch/rebased', git, root, icon: 'git-compare', scope: true,
+				label: `${head.name} ↔ ${rebased}`,
+				description: [`without ${base}'s changes`, n > 0 && `${n} conflicted`].filter(Boolean).join(' · ') + uncommitted,
+				tooltip: [
+					merged ? `${base} was merged into ${head.name} since it was pushed.` : `${head.name} was rebased onto a newer ${base} since it was pushed.`,
+					merged
+						? `Left: ${upstream} with ${base} (at ${short(fork)}) merged into it by git alone. Right: ${head.name}.`
+						: `Left: what ${upstream} changed, replayed onto the new fork point (${short(fork)}). Right: ${head.name}.`,
+					`What ${base} brought in is on both sides, so only what the ${merged ? 'merge' : 'rebase'} changed shows.`,
+					n > 0 && `${n === 1 ? '1 file' : `${n} files`} conflicted in the replay: there the left side has conflict markers, and the diff shows how they were resolved.`,
+				].filter(Boolean).join('\n'),
+				conflicts: new Set(replay.conflicts),
+				replay: { oldBase: oldFork!, newBase: fork, newBaseLabel: base, tip: upstreamSha, tipLabel: upstream },
+				emptyLabel: `Same as ${upstream}, apart from the ${merged ? 'merge' : 'rebase'}`,
+				cmp: { base: replay.tree, head: head.head, baseLabel: rebased, headLabel: head.headLabel },
+			});
+		}
 	}
 	return nodes;
 }

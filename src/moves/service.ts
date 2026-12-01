@@ -12,7 +12,10 @@ const MAX_ENTRIES = 60;
 export class MovesService {
 	private readonly cache = new Map<string, Promise<MoveIndex>>();
 
-	/** The code that moved between `base` and `head`, within files and between them. */
+	/**
+	 * The code that moved from one file to another between `base` and `head`. Moves within a file
+	 * are left to the diff editor's own move detection (`diffEditor.experimental.showMoves`).
+	 */
 	get(git: Git, base: string, head: string, options: DetectOptions): Promise<MoveIndex> {
 		const key = JSON.stringify([git.cwd, base, head, options]);
 		let hit = this.cache.get(key);
@@ -35,7 +38,7 @@ export class MovesService {
 		const files = head === WORKING_TREE
 			? await diffWorkingTree(git, (p) => fs.promises.readFile(path.join(git.cwd, p), 'utf8'), base)
 			: await diffCommits(git, base, head);
-		return indexMoves(detectMoves(files, { ...options, sameFile: true }));
+		return indexMoves(detectMoves(files, options));
 	}
 
 	/** The files on disk changed: comparisons with the working tree are stale. */

@@ -32,6 +32,8 @@ export interface ProviderHost {
 	settings(): Settings;
 	/** Starts computing an owner's moves; resolves with them, or undefined when moves are off. */
 	movesFor(owner: ComparisonNode | CommitNode): Promise<MoveIndex | undefined>;
+	/** A click on a conflicted file of a rebased branch opens the merge editor, not the diff. */
+	conflictsInMergeEditor(): boolean;
 }
 
 export class DiffTreeProvider implements vscode.TreeDataProvider<Node> {
@@ -149,9 +151,17 @@ export class DiffTreeProvider implements vscode.TreeDataProvider<Node> {
 				item.resourceUri = vscode.Uri.from({ scheme: STATUS_SCHEME, path: '/' + change.path, query: change.status });
 				const inList = this.host.settings().layout === 'list';
 				item.description = [inList && slash > 0 && change.path.slice(0, slash), describe(change, owner.moves)].filter(Boolean).join(' · ') || undefined;
-				item.tooltip = [change.path, change.oldPath && `${STATUS[change.status].text.toLowerCase()} from ${change.oldPath}`].filter(Boolean).join('\n');
-				item.contextValue = 'betterdiff.file';
-				item.command = { command: 'betterdiff.openFile', title: 'Open Changes', arguments: [node] };
+				item.tooltip = [
+					change.path,
+					change.oldPath && `${STATUS[change.status].text.toLowerCase()} from ${change.oldPath}`,
+					change.conflict && `Conflicted in the replay (${owner.cmp.baseLabel}): the left side has the conflict markers, the right side how they were resolved`,
+				].filter(Boolean).join('\n');
+				// a file of a replay has three sides: it opens in the merge editor too
+				const mergeable = owner.kind === 'comparison' && owner.replay && !change.binary && change.status !== 'D';
+				item.contextValue = mergeable ? 'betterdiff.file.merge' : 'betterdiff.file';
+				item.command = mergeable && change.conflict && this.host.conflictsInMergeEditor()
+					? { command: 'betterdiff.openMergeEditor', title: 'Open in Merge Editor', arguments: [node] }
+					: { command: 'betterdiff.openFile', title: 'Open Changes', arguments: [node] };
 				return item;
 			}
 		}
@@ -161,6 +171,9 @@ export class DiffTreeProvider implements vscode.TreeDataProvider<Node> {
 /** What a file row says after its name: where it was renamed from, its size, what only moved. */
 export function describe(change: FileChange, moves: MoveIndex | undefined): string {
 	const parts: string[] = [];
+	if (change.conflict) {
+		parts.push('⚠ conflict');
+	}
 	if (change.oldPath) {
 		parts.push(`← ${change.oldPath.slice(change.oldPath.lastIndexOf('/') + 1)}`);
 	}

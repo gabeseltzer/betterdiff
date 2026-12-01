@@ -14,6 +14,14 @@ side-by-side diff editor.
   branch.
 - `my-branch ↔ origin/my-branch`: what differs from the same branch on the remote, with how many
   commits there are to push and to pull.
+- `my-branch ↔ origin/my-branch rebased` (or `… with origin/master merged`): only after a rebase
+  onto a newer base branch, or a merge of it into the branch, that isn't pushed yet. The left
+  side is what was pushed, replayed onto the new fork point, so what the base branch brought in
+  drops out and only what the rebase or merge changed is left. Files where the replay conflicted are marked
+  `⚠ conflict`: their left side has the conflict markers, their right side how you resolved them.
+  A click on one opens the merge editor: the base branch and what was pushed side by side, and
+  below them the file on disk, as you resolved it. `betterdiff.conflicts.openIn` makes that the
+  diff; either way the other is in the file's context menu. Needs git 2.40.
 
 **Stack**: the stacked branches the current branch is part of, top first. Each one expands to its
 own changes against the branch below it, and to its commits. The stack comes from open pull
@@ -29,7 +37,8 @@ request, and a commit to copy its SHA. Nothing is checked out to show a diff; bo
 `git show`.
 
 Click a file to open its diff. With **Toggle Uncommitted Changes** on (the default), the right
-side is the real file on disk, so you can edit it in the diff.
+side is the real file on disk, so you can edit it in the diff. **Open File**, on a diff's title bar
+and on a file's row, opens the file as it is on disk, at the line the cursor is on.
 
 ## Walking
 
@@ -41,8 +50,9 @@ side is the real file on disk, so you can edit it in the diff.
 ## Moved code
 
 Like `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`, in the diff
-editor: lines that only moved (within a file or between files, re-indented or not) are dimmed, in
-two alternating colors, so what really changed stands out. A line edited on the way keeps its
+editor: lines that only moved from one file to another (re-indented or not) are dimmed, in two
+alternating colors, so what really changed stands out. Moves within a file are left to VS Code's
+own move detection (`diffEditor.experimental.showMoves`). A line edited on the way keeps its
 normal diff color. The first line of each block says where it went or came from; hover a block to
 **go to the other side** or **compare the two blocks**. Files in the list show how many of their
 lines only moved (`⇄ 12 moved`).
@@ -58,6 +68,7 @@ Colors: `betterdiff.movedBackground`, `betterdiff.movedAlternateBackground`,
 | `betterdiff.includeWorkingTree` | `true` | Compare with the files on disk instead of the last commit. |
 | `betterdiff.fileLayout` | `tree` | `tree` or `list`. |
 | `betterdiff.commits.order` | `oldestFirst` | The order Next / Previous Commit walk in. The graph is always newest first. |
+| `betterdiff.conflicts.openIn` | `mergeEditor` | `mergeEditor` or `diff`: what a click opens on a `⚠ conflict` file of a rebased branch. |
 | `betterdiff.stack.useGitHubCli` | `true` | Build the stack from open pull requests. |
 | `betterdiff.moves.enabled` | `true` | |
 | `betterdiff.moves.minLines` / `minCharacters` / `bridgeLines` | 3 / 20 / 2 | What counts as a moved block. |

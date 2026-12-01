@@ -4,7 +4,7 @@ import { ContentProvider, SCHEME } from './content';
 import { DiffOpener } from './diffOpener';
 import { type PullRequest, openPullRequests } from './git/github';
 import { tryRun } from './git/exec';
-import { WORKING_TREE, checkoutBranch } from './git/model';
+import { checkoutBranch } from './git/model';
 import type { MoveIndex } from './moves/annotate';
 import { MoveDecorator } from './moves/decorator';
 import { MovesService } from './moves/service';
@@ -89,7 +89,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		const ctx = rootContext();
 		return ctx ? build(ctx) : [];
 	};
-	const host = { settings, movesFor };
+	const host = { settings, movesFor, conflictsInMergeEditor: () => config().get('conflicts.openIn', 'mergeEditor') === 'mergeEditor' };
 	const providers = {
 		branch: new DiffTreeProvider(rootsWith(branchRoots), host),
 		stack: new DiffTreeProvider(rootsWith(stackRoots), host),
@@ -187,12 +187,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			await repos.discover();
 		}),
 		vscode.commands.registerCommand('betterdiff.openFile', (node: FileNode) => opener.show(node, { preserveFocus: true })),
-		vscode.commands.registerCommand('betterdiff.openWorkingFile', async (node: FileNode) => {
-			const { change, owner } = node;
-			if (change.status === 'D' && owner.cmp.head === WORKING_TREE) {
-				return void vscode.window.showInformationMessage(`${change.path} was deleted.`);
+		// From a file's row, or (from the button on a diff, which passes the editor's document) for
+		// the diff in front: the file as it is on disk, at the line the cursor is on.
+		vscode.commands.registerCommand('betterdiff.openWorkingFile', async (arg?: FileNode | vscode.Uri) => {
+			const fromRow = arg && !(arg instanceof vscode.Uri) && arg.kind === 'file' ? arg : undefined;
+			const node = fromRow ?? opener.active();
+			if (!node) {
+				return;
 			}
-			await vscode.window.showTextDocument(vscode.Uri.file(path.join(owner.root, change.path)), { preview: true });
+			const { change, owner } = node;
+			const file = vscode.Uri.file(path.join(owner.root, change.path));
+			if (!await vscode.workspace.fs.stat(file).then(() => true, () => false)) {
+				return void vscode.window.showInformationMessage(`${change.path} is not in the working tree.`);
+			}
+			// only the right side's lines are (about) the file's
+			const editor = vscode.window.activeTextEditor;
+			const onRight = !fromRow && editor?.document.uri.toString() === opener.sides(node).right.toString();
+			await vscode.window.showTextDocument(file, { preview: !onRight, selection: onRight ? editor.selection : undefined });
+		}),
+		vscode.commands.registerCommand('betterdiff.openMergeEditor', async (node?: FileNode) => {
+			if (node?.kind === 'file' && !await opener.merge(node)) {
+				void vscode.window.showInformationMessage(`${node.change.path} can't be shown in the merge editor: it is not a text file in the working tree of a rebased or merged branch.`);
+			}
 		}),
 		vscode.commands.registerCommand('betterdiff.nextFile', () => move(1, false)),
 		vscode.commands.registerCommand('betterdiff.previousFile', () => move(-1, false)),
@@ -200,7 +216,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		vscode.commands.registerCommand('betterdiff.previousCommit', () => move(-1, true)),
 		vscode.commands.registerCommand('betterdiff.toggleFileLayout', () => toggle('fileLayout', ['tree', 'list'])),
 		vscode.commands.registerCommand('betterdiff.toggleWorkingTree', () => toggle('includeWorkingTree', [true, false])),
-		vscode.commands.registerCommand('betterdiff.toggleMoves', () => toggle('moves.enabled', [true, false])),
+		vscode.commands.registerCommand('betterdiff.toggleConflictView', () => toggle('conflicts.openIn', ['mergeEditor', 'diff'])),
+		vscode.commands.registerCommand('betterdiff.toggleMoves',() => toggle('moves.enabled', [true, false])),
 		vscode.commands.registerCommand('betterdiff.goToMove', (...args: unknown[]) => opener.goToMove(...args)),
 		vscode.commands.registerCommand('betterdiff.compareMove', (...args: unknown[]) => opener.compareMove(...args)),
 		// These take a tree node, or what the graph's context menu passes: { sha, branch, prUrl }.

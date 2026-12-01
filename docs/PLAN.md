@@ -44,6 +44,12 @@ Decisions:
   and single commit are all that, so files, moves and navigation are written once.
 - **Upstream is a two-dot diff** (remote tip ↔ local): after a rebase it shows the net difference
   a force-push would make, which a three-dot diff wouldn't.
+- **A rebased branch gets a third comparison, against a replay.** When the branch and its upstream
+  have diverged and fork from the base branch at different commits, the base is the tree of
+  `git merge-tree --write-tree --merge-base=<old fork> <new fork> <upstream>`: a tree, not a
+  commit, which `git diff` and `git show` take all the same. It is one three-way merge, not the
+  rebase commit by commit, so its conflicts approximate the ones the rebase met. Only the base
+  branch counts: a branch rebased onto a moved stack parent doesn't get the row yet.
 - **Stack layers diff from the merge base with the parent**, so a layer shows only its own
   changes even when its parent has moved on; that case is flagged `behind parent`.
 - **Moves use decorations, not the diff editor's move arrows.** The arrows need a diff the

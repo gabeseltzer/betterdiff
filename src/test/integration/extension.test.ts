@@ -1,7 +1,10 @@
 // Runs inside VS Code, in the stacked repository .vscode-test.mjs makes (feature-3 checked out).
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { Api } from '../../extension';
+import { git, lines } from '../repo';
 import type { ComparisonNode, FileNode, Node } from '../../views/nodes';
 
 async function until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>, timeoutMs = 15000): Promise<T> {
@@ -125,5 +128,88 @@ suite('Better Diff in VS Code', () => {
 		const diff = await diffNamed('b.ts');
 		assert.match(diff.label, /↔ working tree\)$/);
 		assert.equal(diff.modified.scheme, 'file');
+	});
+
+	test('Open File, from a diff of two commits, opens the file on disk at the cursor', async () => {
+		const [, layer] = await api.views.stack.getChildren();
+		// with the cursor in the right side, on its fourth line
+		await api.opener.show(await fileIn(layer, 'src/b.ts', 'stack'), { reveal: { side: 'right', line: 4 } });
+		const diff = await diffNamed('b.ts (feature-1 ↔ feature-2)');
+		await until('the cursor in the right side', () => {
+			const e = vscode.window.activeTextEditor;
+			return e?.document.uri.toString() === diff.modified.toString() && e.selection.active.line === 3;
+		});
+		// as the button on the diff's title bar runs it: with the document, not a row
+		await vscode.commands.executeCommand('betterdiff.openWorkingFile', diff.modified);
+		const editor = await until('the file itself', () => {
+			const e = vscode.window.activeTextEditor;
+			return e?.document.uri.scheme === 'file' && e.document.uri.path.endsWith('/src/b.ts') && !activeDiff() ? e : undefined;
+		});
+		assert.equal(editor.selection.active.line, 3);
+	});
+
+	// last: it moves master, and puts everything back
+	test('a file of a rebased branch opens in the merge editor, the file on disk as the result', async () => {
+		const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+		const run = (...args: string[]) => git(root, ...args);
+		const write = (text: string) => fs.writeFileSync(path.join(root, 'README.md'), text);
+		const master = run('rev-parse', 'master');
+		const commit = (message: string, text: string) => {
+			write(text);
+			run('commit', '-q', '-a', '-m', message);
+		};
+		try {
+			run('checkout', '-q', '-b', 'rebased', 'master');
+			commit('mine', lines('# test, mine'));
+			run('push', '-q', '-u', 'origin', 'rebased');
+			run('checkout', '-q', 'master');
+			commit('theirs', lines('# test, theirs'));
+			run('push', '-q', 'origin', 'master');
+			// as a rebase with the conflict resolved leaves the branch
+			run('checkout', '-q', '-B', 'rebased', 'master');
+			commit('mine', lines('# test, both'));
+			await api.refresh();
+
+			const rebased = await until('the rebased comparison', async () => (await api.views.branch.getChildren()).find((n) => label(n) === 'rebased ↔ origin/rebased rebased'));
+			const file = await fileIn(rebased, 'README.md', 'branch');
+			assert.equal(file.change.conflict, true);
+			assert.equal(api.views.branch.getTreeItem(file).contextValue, 'betterdiff.file.merge');
+
+			// a click opens the merge editor, unless the setting says the diff
+			assert.equal(api.views.branch.getTreeItem(file).command?.command, 'betterdiff.openMergeEditor');
+			await vscode.commands.executeCommand('betterdiff.toggleConflictView');
+			try {
+				assert.equal(api.views.branch.getTreeItem(file).command?.command, 'betterdiff.openFile');
+			} finally {
+				await vscode.commands.executeCommand('betterdiff.toggleConflictView');
+			}
+
+			await vscode.commands.executeCommand('betterdiff.openMergeEditor', file);
+			// (the stable API has no type for a merge editor's tab: it is a tab that is no diff)
+			const tab = await until('the merge editor', () => {
+				const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+				return active && /README\.md/.test(active.label) && !(active.input instanceof vscode.TabInputTextDiff) && !(active.input instanceof vscode.TabInputText) ? active : undefined;
+			});
+			assert.match(tab.label, /^Merging: /);
+			// its three sides are our documents
+			const sides = await until('the three sides', () => {
+				const docs = vscode.workspace.textDocuments.filter((d) => d.uri.scheme === 'betterdiff' && d.uri.query.includes('"vs":"merge"'));
+				return docs.length === 3 ? docs : undefined;
+			});
+			assert.deepEqual(sides.map((d) => d.getText()).sort(), ['# test, mine\n', '# test, theirs\n', '# test\n'].sort());
+			// the resolution is what the result shows: opening it changed nothing
+			const result = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(root, 'README.md')));
+			await new Promise((r) => setTimeout(r, 1500));
+			assert.equal(result.getText(), '# test, both\n');
+			assert.equal(result.isDirty, false);
+		} finally {
+			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+			run('checkout', '-q', '-f', 'feature-3');
+			run('branch', '-q', '-f', 'master', master);
+			run('push', '-q', '-f', 'origin', 'master');
+			run('branch', '-q', '-D', 'rebased');
+			run('push', '-q', 'origin', '--delete', 'rebased');
+			await api.refresh();
+		}
 	});
 });
