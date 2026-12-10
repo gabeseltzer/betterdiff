@@ -137,6 +137,18 @@ suite('Better Diff in VS Code', () => {
 		await assert.rejects(Promise.resolve(vscode.workspace.fs.writeFile(modified, new Uint8Array())));
 	});
 
+	test('a language server tells the two sides of a diff apart, so each has its own symbols', async () => {
+		const [, layer] = await api.views.stack.getChildren();
+		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(layer, 'src/b.ts', 'stack'));
+		const diff = await diffNamed('b.ts (feature-1 ↔ feature-2)');
+		const symbols = (uri: vscode.Uri) => until(`symbols of ${uri.path}`, async () => {
+			const found = await vscode.commands.executeCommand<vscode.DocumentSymbol[] | undefined>('vscode.executeDocumentSymbolProvider', uri);
+			return found?.length ? found.map((s) => s.name).sort() : undefined;
+		}, 30000);
+		assert.deepEqual(await symbols(diff.original), ['b']);
+		assert.deepEqual(await symbols(diff.modified), ['alpha', 'b']);
+	});
+
 	test('the working tree is the right side of the branch comparison, as the real file', async () => {
 		const [base] = await api.views.branch.getChildren();
 		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(base, 'src/b.ts', 'branch'));

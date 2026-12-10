@@ -27,9 +27,21 @@ const query = (uri: vscode.Uri): Query => {
 	}
 };
 
+// TypeScript names a document by its scheme, authority and path, leaving out the query
+// (toTsFilePath in typescriptServiceClient.ts): without an authority of its own, each side of a
+// diff is the same file to it, and both get the symbols of whichever side it read last.
+function makeUri(path: string, q: Query): vscode.Uri {
+	const json = JSON.stringify(q);
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < json.length; i++) {
+		hash = Math.imul(hash ^ json.charCodeAt(i), 0x01000193);
+	}
+	return vscode.Uri.from({ scheme: SCHEME, authority: (hash >>> 0).toString(16).padStart(8, '0'), path: '/' + path, query: json });
+}
+
 /** `path` (relative to `root`) as it is at `rev`. */
 export function revUri(root: string, rev: string, path: string, vs: string): vscode.Uri {
-	return vscode.Uri.from({ scheme: SCHEME, path: '/' + path, query: JSON.stringify({ root, rev, vs } satisfies Query) });
+	return makeUri(path, { root, rev, vs });
 }
 
 /** An empty document named like `path`: the missing side of an added or deleted file. */
@@ -62,7 +74,7 @@ export class ContentProvider implements vscode.FileSystemProvider {
 			}
 			this.blocks.delete(old);
 		}
-		return vscode.Uri.from({ scheme: SCHEME, path: '/' + path, query: JSON.stringify({ block: key } satisfies Query) });
+		return makeUri(path, { block: key });
 	}
 
 	async stat(uri: vscode.Uri): Promise<vscode.FileStat> {
