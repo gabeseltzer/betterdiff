@@ -25,6 +25,9 @@ src/fileTree.ts        changed files as a compacted folder tree
 src/moves/detect.ts    move detection (from context-menu-editor, plus per-line matches)
 src/moves/annotate.ts  moves → what each side of each file shows
 src/moves/service.ts   moves per comparison, cached
+src/review/store.ts    what is reviewed, per repository and branch, in a Memento
+src/review/state.ts    patch ids; a branch's commits as reviewed / folded / amended; blame
+src/review/controller.ts  what the review commands do to the store
 --- everything above has no vscode import and is unit-tested ---
 src/views/nodes.ts     tree nodes, lazy children, Next/Previous File and Commit (also no vscode)
 src/views/roots.ts     the top level of each view (also no vscode)
@@ -32,6 +35,7 @@ src/views/provider.ts  TreeDataProvider, status badges
 src/content.ts         `betterdiff:` documents: a file at a commit, an empty side, a moved block
 src/diffOpener.ts      opens diffs; knows which of ours is in front; go to / compare a move
 src/moves/decorator.ts editor decorations for moved code
+src/review/decorator.ts  dims the lines reviewed commits wrote
 src/repo.ts            repository discovery; watches HEAD and refs
 src/extension.ts       wiring and commands
 ```
@@ -56,6 +60,22 @@ Decisions:
   renderer computes itself; feeding it ours takes the workbench injection context-menu-editor
   does (its docs/CROSS-FILE-MOVES.md). Decorations are stable API and give the dimmed-zebra
   reading: moved lines recede, edits inside a moved block keep their diff color.
+- **Review state is three separate things**: commits reviewed, files viewed, and the review base.
+  None moves another, but for one rule: a commit's checkbox and its files' agree (all files viewed
+  is reviewed, and the reverse; unmarking either unmarks the other). The base
+  moves only when asked (Fold, Set Review Base Here), so nothing leaves the branch comparison as
+  the side effect of a checkbox.
+- **Reviewed is kept by patch id** (our own: the changed lines without whitespace, hashed), so it
+  survives a rebase. The base is kept by SHA and by patch id, and found again by the latter.
+- **Viewed is kept with a fingerprint** of the file's diff in that comparison; a commit's files
+  need none. Moving the review base changes the diff of the files the folded commits touched, so
+  only those are unviewed.
+- **Reviewed lines come from `git blame base..head`** (right side) and from
+  `git blame --reverse` (left side: the commit after the last one a line was in deleted it, the
+  branch taken to be a line of commits).
+- **An amended commit is compared as text**: the reviewed commit's SHA is kept, and its message and
+  patch (without blob ids and line numbers, which a rebase alone changes) are diffed against the
+  commit's as it is. Nothing to show once git has pruned the old commit.
 - **Nodes are rebuilt on every refresh and found again by id** (`stack/<branch>/file:<path>`), so
   an open diff keeps its place in the list across refreshes.
 
@@ -78,7 +98,8 @@ Decisions:
   the real file with language features, and a "Return to <branch>" command. Refuse on a dirty
   tree.
 - **Compare any two refs**, and pin comparisons in the Branch view.
-- **Viewed checkmarks** per file per comparison, like a pull request review.
+- **Review, next**: the diverged case (rebased or amended and not pushed) as a second lane in the
+  graph; review state that travels with the repository (git notes or a ref) instead of the workspace.
 - **Moves in diffs other extensions open** (the built-in Git extension's and GitLens's `git:`
   URIs carry the ref and path).
 - **Moves follow edits** in a working-tree diff before the file is saved (today they refresh on

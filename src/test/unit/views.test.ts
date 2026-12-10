@@ -101,7 +101,7 @@ suite('views', function () {
 		try {
 			const ctx = context({ ...TREE, includeWorkingTree: true });
 			const forked = graphRows(await commitGraph(ctx));
-			assert.deepEqual(forked.map(line).sort(), ['Uncommitted changes', 'base [origin/master]', 'one a', 'one b', 'one c [feature-1*]', 'side a [side]', 'three a [feature-3]', 'two a [feature-2]']);
+			assert.deepEqual(forked.map(line).sort(), ['Uncommitted changes', 'base [origin/master]', 'one a', 'one b [origin/feature-1]', 'one c [feature-1*]', 'side a [side]', 'three a [feature-3]', 'two a [feature-2]']);
 			// every branch on top is drawn, in two lanes that meet at the branch they are stacked on
 			assert.equal(Math.max(...forked.map((r) => r.lanes.columns)), 3);
 			const at = forked.findIndex((r) => r.head);

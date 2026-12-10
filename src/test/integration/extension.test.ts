@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { Api } from '../../extension';
 import { git, lines } from '../repo';
-import type { ComparisonNode, FileNode, Node } from '../../views/nodes';
+import type { CommitNode, ComparisonNode, FileNode, Node } from '../../views/nodes';
 
 async function until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>, timeoutMs = 15000): Promise<T> {
 	const end = Date.now() + timeoutMs;
@@ -146,6 +146,57 @@ suite('Better Diff in VS Code', () => {
 			return e?.document.uri.scheme === 'file' && e.document.uri.path.endsWith('/src/b.ts') && !activeDiff() ? e : undefined;
 		});
 		assert.equal(editor.selection.active.line, 3);
+	});
+
+	test('review: reviewed lines are dimmed, a file walks its commits, and the review base shortens the branch comparison', async () => {
+		const commits = await api.views.commits.getChildren() as CommitNode[];
+		const [oneA, , oneC] = commits;
+		assert.deepEqual([oneA.commit.subject, oneC.commit.subject], ['one a', 'one c']);
+		const branch = async () => (await api.views.branch.getChildren())[0] as ComparisonNode;
+		try {
+			await vscode.commands.executeCommand('betterdiff.review.toggleReviewed', { sha: oneA.commit.sha });
+			assert.deepEqual([...(await api.review.current())!.state.reviewed], [oneA.commit.sha]);
+
+			// src/one.ts: its first line is one a's, its second one c's
+			await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(await branch(), 'src/one.ts', 'branch'));
+			const whole = await diffNamed('one.ts (origin/master');
+			const dimmed = await until('the reviewed line dimmed', () => {
+				const lines = api.reviewDecorator.lines(whole.original, whole.modified).right;
+				return lines.length ? lines : undefined;
+			});
+			assert.deepEqual(dimmed.map((l) => [l.line, l.commit]), [[1, `${oneA.commit.short} one a`]]);
+
+			// back through the commits that changed the file, and forward to the branch again
+			const inCommit = (c: CommitNode) => until(`one.ts in ${c.commit.subject}`, () => (activeDiff()?.label.endsWith(`↔ ${c.commit.short})`) ? true : undefined));
+			await vscode.commands.executeCommand('betterdiff.previousFileCommit');
+			await inCommit(oneC);
+			await vscode.commands.executeCommand('betterdiff.previousFileCommit');
+			await inCommit(oneA);
+			await vscode.commands.executeCommand('betterdiff.nextFileCommit');
+			await inCommit(oneC);
+			await vscode.commands.executeCommand('betterdiff.nextFileCommit');
+			await diffNamed('one.ts (origin/master');
+
+			// one a is reviewed and right above the merge base: the base takes it in
+			await vscode.commands.executeCommand('betterdiff.review.fold');
+			const moved = await until('the comparison from the review base', async () => {
+				const node = await branch();
+				return node.label === 'feature-3 ↔ review base' ? node : undefined;
+			});
+			assert.equal(moved.cmp.base, oneA.commit.sha);
+
+			// a file's checkbox is whether it is viewed
+			const file = await fileIn(moved, 'src/b.ts', 'branch');
+			assert.equal((api.views.branch.getTreeItem(file).checkboxState as { state: vscode.TreeItemCheckboxState }).state, vscode.TreeItemCheckboxState.Unchecked);
+			await api.review.setViewed(file, true);
+			const again = await fileIn(await branch(), 'src/b.ts', 'branch');
+			assert.equal((api.views.branch.getTreeItem(again).checkboxState as { state: vscode.TreeItemCheckboxState }).state, vscode.TreeItemCheckboxState.Checked);
+			await api.review.setViewed(again, false);
+		} finally {
+			await api.review.resetBase();
+			await api.review.setReviewed(oneA.commit.sha, false);
+		}
+		assert.equal((await branch()).label, 'feature-3 ↔ origin/master');
 	});
 
 	// last: it moves master, and puts everything back

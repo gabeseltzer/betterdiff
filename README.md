@@ -47,6 +47,42 @@ and on a file's row, opens the file as it is on disk, at the line the cursor is 
 | Next File / Previous File | `Alt+J` / `Alt+K` | Through the list the diff was opened from. In Commits, the last file of a commit leads to the first of the next. |
 | Next Commit / Previous Commit | `Alt+Shift+J` / `Alt+Shift+K` | To the first file of the next commit. With no diff open, starts at the stack's first commit. |
 
+## Reviewing
+
+For work that is already committed (a branch an agent drafted, say): tick commits off one by one,
+and tick files off in the branch as a whole, independently.
+
+- **A commit's checkbox** (Commits view) marks it reviewed. It is kept by what the commit changes,
+  not by its SHA, so a rebase keeps it. A commit that was reviewed and then amended says
+  `changed since reviewed`: click that to see the commit as it was reviewed beside the commit as
+  it is (while the old commit is still in the repository).
+- **A file's checkbox** marks it viewed, in the Branch and Stack views and under a commit in the
+  Commits view. Each list keeps its own: viewed in a commit is not viewed in the branch. A file
+  stays viewed until what its diff shows changes. A commit and its files go together: all its files viewed makes it reviewed, marking it
+  reviewed marks its files viewed, and unmarking either unmarks the other.
+- **The review base** is the line across the graph where the Branch view's comparison with the
+  base branch starts; at first, the merge base. When reviewed commits sit right above it, the line
+  offers **Fold n reviewed**: they leave the comparison. **Set Review Base Here** (on the commit
+  under the pointer, or in its context menu) puts the line anywhere, reviewed or not;
+  **Reset Review Base to Merge Base** puts it back. Marking a commit reviewed never moves it.
+- **Reviewed lines are dimmed.** In a comparison's diff, the lines on the right that reviewed
+  commits wrote recede, and so do the lines on the left that they deleted, wherever in the branch
+  those commits are (`git blame`, forward and in reverse, says who did what).
+- **The Branch view follows the open commit.** While a commit is open in the Commits view, the
+  comparison with the base lists only the files that commit changed, or dims the others.
+- The remote branch is named on the commit it is at: what is above it isn't pushed.
+
+| Command | Key | |
+|---|---|---|
+| Previous / Next Commit That Changed This File | `Alt+H` / `Alt+L` | The same file, one commit on. Forward from the newest returns to the branch comparison. Commits folded into the review base are passed over. |
+| Toggle Commit Reviewed | `Alt+R` | The commit of the diff in front. |
+| Mark Reviewed and Set Review Base Here | `Alt+Shift+R` | |
+
+A commit's SHA is in its tooltip; **Copy Commit SHA** in its context menu copies it.
+
+What is reviewed is kept in the workspace's state, per repository and branch: it is yours, on this
+machine.
+
 ## Moved code
 
 Like `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`, in the diff
@@ -70,6 +106,9 @@ Colors: `betterdiff.movedBackground`, `betterdiff.movedAlternateBackground`,
 | `betterdiff.commits.order` | `oldestFirst` | The order Next / Previous Commit walk in. The graph is always newest first. |
 | `betterdiff.conflicts.openIn` | `mergeEditor` | `mergeEditor` or `diff`: what a click opens on a `⚠ conflict` file of a rebased branch. |
 | `betterdiff.stack.useGitHubCli` | `true` | Build the stack from open pull requests. |
+| `betterdiff.review.baseAction` | `label` | `label`, `icon` or `menu`: how a commit offers Set Review Base Here when the pointer is on it. |
+| `betterdiff.review.scopeFiles` | `filter` | `filter`, `dim` or `off`: what the Branch view does with the files the open commit didn't change. |
+| `betterdiff.review.dimReviewed` | `true` | Dim the lines reviewed commits wrote. |
 | `betterdiff.moves.enabled` | `true` | |
 | `betterdiff.moves.minLines` / `minCharacters` / `bridgeLines` | 3 / 20 / 2 | What counts as a moved block. |
 

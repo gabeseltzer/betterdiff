@@ -1,7 +1,7 @@
 // The Commits view's graph as its webview (media/graph.js) draws it. No vscode import.
 import { type LaneColor, type LaneRow, layoutLanes } from '../lanes';
 import { ago } from './nodes';
-import type { CommitGraph } from './roots';
+import type { CommitGraph, GraphRow } from './roots';
 
 export interface BadgeModel {
 	label: string;
@@ -11,6 +11,21 @@ export interface BadgeModel {
 	current: boolean;
 	prNumber?: number;
 	prUrl?: string;
+	/** the branch on the remote */
+	remote?: boolean;
+}
+
+/** The review base as the webview draws it: a line above the row `beforeId`. */
+export interface DividerModel {
+	beforeId?: string;
+	label: string;
+	set: boolean;
+	fold?: { sha: string; count: number };
+}
+
+export function dividerModel(graph: CommitGraph): DividerModel | undefined {
+	const { divider } = graph;
+	return divider && { beforeId: graph.rows.find((r) => r.sha === divider.before)?.node.id, label: divider.label, set: divider.set, fold: divider.fold };
 }
 
 export interface RowModel {
@@ -26,6 +41,8 @@ export interface RowModel {
 	merge: boolean;
 	badges: BadgeModel[];
 	lanes: LaneRow;
+	/** a commit that can be marked reviewed, and how it stands */
+	review?: GraphRow['review'];
 }
 
 /** One row per commit, newest first, with its lanes laid out. */
@@ -46,8 +63,9 @@ export function graphRows(graph: CommitGraph): RowModel[] {
 			tooltip: `${commit.sha}\n${commit.author}, ${new Date(commit.date).toLocaleString()}\n\n${commit.subject}`,
 			head: row.head,
 			merge: commit.parents.length > 1,
-			badges: row.badges.map((b) => ({ label: b.label, color: b.color, branch: b.branch, current: b.current, prNumber: b.pr?.number, prUrl: b.pr?.url })),
+			badges: row.badges.map((b) => ({ label: b.label, color: b.color, branch: b.branch, current: b.current, prNumber: b.pr?.number, prUrl: b.pr?.url, remote: b.remote })),
 			lanes: lanes[i],
+			review: row.review,
 		};
 	});
 }

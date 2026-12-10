@@ -5,6 +5,7 @@ import { type ContentProvider, emptyUri, revUri } from './content';
 import { WORKING_TREE, short } from './git/model';
 import { type MoveIndex, annotationAt, lineSpan } from './moves/annotate';
 import type { DecoratedSide, MoveDecorator, Side } from './moves/decorator';
+import type { ReviewDecorator, ReviewedSides } from './review/decorator';
 import type { CommitNode, ComparisonNode, FileNode } from './views/nodes';
 
 export interface ShowOptions {
@@ -30,6 +31,8 @@ export class DiffOpener implements vscode.Disposable {
 		private readonly content: ContentProvider,
 		private readonly decorator: MoveDecorator,
 		private readonly movesFor: (owner: ComparisonNode | CommitNode) => Promise<MoveIndex | undefined>,
+		/** dims the lines of a file that reviewed commits wrote */
+		private readonly review?: { decorator: ReviewDecorator; lines(node: FileNode): Promise<ReviewedSides> },
 	) {
 		this.subscriptions = [
 			this.changedActive,
@@ -78,6 +81,7 @@ export class DiffOpener implements vscode.Disposable {
 			}
 		}
 		this.tabsChanged();
+		this.dimReviewed(node);
 		// the diff is up; moved code is marked when it's known
 		const { change, owner } = node;
 		void this.movesFor(owner).then((moves) => {
@@ -111,6 +115,22 @@ export class DiffOpener implements vscode.Disposable {
 		return true;
 	}
 
+	private dimReviewed(node: FileNode): void {
+		const { left, right } = this.sides(node);
+		void this.review?.lines(node).then((sides) => {
+			if (this.shown.get(pairKey(left, right)) === node) {
+				this.review?.decorator.register(left, right, sides);
+			}
+		}, () => { });
+	}
+
+	/** What is reviewed changed: dim the open diffs again. */
+	redecorate(): void {
+		for (const node of this.shown.values()) {
+			this.dimReviewed(node);
+		}
+	}
+
 	/** The file whose diff is in front in the active editor group. */
 	active(): FileNode | undefined {
 		const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
@@ -134,6 +154,7 @@ export class DiffOpener implements vscode.Disposable {
 			}
 		}
 		this.decorator.prune((l, r) => open.has(pairKey(l, r)));
+		this.review?.decorator.prune((l, r) => open.has(pairKey(l, r)));
 		const active = this.active();
 		void vscode.commands.executeCommand('setContext', 'betterdiff.diffActive', active !== undefined);
 		if (active !== this.lastActive) {

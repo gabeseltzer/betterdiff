@@ -176,6 +176,59 @@
 				"title": "Checkout Branch",
 				"category": "Better Diff",
 				"icon": "$(git-branch)"
+			},
+			{
+				"command": "betterdiff.previousFileCommit",
+				"title": "Previous Commit That Changed This File",
+				"category": "Better Diff",
+				"icon": "$(triangle-left)"
+			},
+			{
+				"command": "betterdiff.nextFileCommit",
+				"title": "Next Commit That Changed This File",
+				"category": "Better Diff",
+				"icon": "$(triangle-right)"
+			},
+			{
+				"command": "betterdiff.review.toggleReviewed",
+				"title": "Toggle Commit Reviewed",
+				"category": "Better Diff",
+				"icon": "$(check)"
+			},
+			{
+				"command": "betterdiff.review.setBase",
+				"title": "Set Review Base Here",
+				"category": "Better Diff",
+				"icon": "$(milestone)"
+			},
+			{
+				"command": "betterdiff.review.reviewAndSetBase",
+				"title": "Mark Reviewed and Set Review Base Here",
+				"category": "Better Diff"
+			},
+			{
+				"command": "betterdiff.review.fold",
+				"title": "Fold Reviewed Commits into Review Base",
+				"category": "Better Diff",
+				"icon": "$(fold-down)"
+			},
+			{
+				"command": "betterdiff.review.resetBase",
+				"title": "Reset Review Base to Merge Base",
+				"category": "Better Diff",
+				"icon": "$(discard)"
+			},
+			{
+				"command": "betterdiff.review.clearPick",
+				"title": "Show All Files (Stop Following the Open Commit)",
+				"category": "Better Diff",
+				"icon": "$(clear-all)"
+			},
+			{
+				"command": "betterdiff.review.showAmended",
+				"title": "Show What Changed Since Reviewed",
+				"category": "Better Diff",
+				"icon": "$(diff)"
 			}
 		],
 		"menus": {
@@ -227,6 +280,34 @@
 				{
 					"command": "betterdiff.compareMove",
 					"when": "betterdiff.diffActive"
+				},
+				{
+					"command": "betterdiff.previousFileCommit",
+					"when": "betterdiff.diffActive"
+				},
+				{
+					"command": "betterdiff.nextFileCommit",
+					"when": "betterdiff.diffActive"
+				},
+				{
+					"command": "betterdiff.review.toggleReviewed",
+					"when": "betterdiff.diffActive"
+				},
+				{
+					"command": "betterdiff.review.setBase",
+					"when": "betterdiff.diffActive"
+				},
+				{
+					"command": "betterdiff.review.reviewAndSetBase",
+					"when": "betterdiff.diffActive"
+				},
+				{
+					"command": "betterdiff.review.clearPick",
+					"when": "betterdiff.commitPicked"
+				},
+				{
+					"command": "betterdiff.review.showAmended",
+					"when": "false"
 				}
 			],
 			"view/title": [
@@ -274,6 +355,21 @@
 					"command": "betterdiff.toggleConflictView",
 					"when": "view == betterdiff.branch",
 					"group": "3_conflicts"
+				},
+				{
+					"command": "betterdiff.review.clearPick",
+					"when": "view == betterdiff.branch && betterdiff.commitPicked",
+					"group": "navigation@0"
+				},
+				{
+					"command": "betterdiff.review.fold",
+					"when": "view == betterdiff.commits",
+					"group": "1_review@1"
+				},
+				{
+					"command": "betterdiff.review.resetBase",
+					"when": "view == betterdiff.commits",
+					"group": "1_review@2"
 				}
 			],
 			"view/item/context": [
@@ -311,9 +407,54 @@
 					"command": "betterdiff.openPullRequest",
 					"when": "view == betterdiff.stack && viewItem =~ /^betterdiff\\.layer\\..*pr$/",
 					"group": "2_pr@1"
+				},
+				{
+					"command": "betterdiff.review.resetBase",
+					"when": "view == betterdiff.branch && viewItem == betterdiff.comparison.reviewBase",
+					"group": "inline"
+				},
+				{
+					"command": "betterdiff.review.resetBase",
+					"when": "view == betterdiff.branch && viewItem == betterdiff.comparison.reviewBase",
+					"group": "1_review@1"
 				}
 			],
 			"webview/context": [
+				{
+					"command": "betterdiff.review.toggleReviewed",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'commit' && betterdiffReviewable",
+					"group": "0_review@1"
+				},
+				{
+					"command": "betterdiff.review.setBase",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'commit' && betterdiffReviewable",
+					"group": "0_review@2"
+				},
+				{
+					"command": "betterdiff.review.reviewAndSetBase",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'commit' && betterdiffReviewable",
+					"group": "0_review@3"
+				},
+				{
+					"command": "betterdiff.review.resetBase",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'commit' && betterdiffReviewable",
+					"group": "0_review@4"
+				},
+				{
+					"command": "betterdiff.review.showAmended",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'commit' && betterdiffAmended",
+					"group": "0_review@5"
+				},
+				{
+					"command": "betterdiff.review.fold",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'reviewBase' && betterdiffFoldable",
+					"group": "0_review@1"
+				},
+				{
+					"command": "betterdiff.review.resetBase",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'reviewBase' && betterdiffBaseSet",
+					"group": "0_review@2"
+				},
 				{
 					"command": "betterdiff.checkoutBranch",
 					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'ref' && betterdiffRef == 'other'",
@@ -345,6 +486,16 @@
 					"command": "betterdiff.nextFile",
 					"when": "betterdiff.diffActive",
 					"group": "navigation@-20"
+				},
+				{
+					"command": "betterdiff.previousFileCommit",
+					"when": "betterdiff.diffActive",
+					"group": "navigation@-19"
+				},
+				{
+					"command": "betterdiff.nextFileCommit",
+					"when": "betterdiff.diffActive",
+					"group": "navigation@-18"
 				}
 			]
 		},
@@ -367,6 +518,26 @@
 			{
 				"command": "betterdiff.previousCommit",
 				"key": "alt+shift+k",
+				"when": "betterdiff.diffActive"
+			},
+			{
+				"command": "betterdiff.previousFileCommit",
+				"key": "alt+h",
+				"when": "betterdiff.diffActive"
+			},
+			{
+				"command": "betterdiff.nextFileCommit",
+				"key": "alt+l",
+				"when": "betterdiff.diffActive"
+			},
+			{
+				"command": "betterdiff.review.toggleReviewed",
+				"key": "alt+r",
+				"when": "betterdiff.diffActive"
+			},
+			{
+				"command": "betterdiff.review.reviewAndSetBase",
+				"key": "alt+shift+r",
 				"when": "betterdiff.diffActive"
 			}
 		],
@@ -474,6 +645,41 @@
 					"default": 2,
 					"minimum": 0,
 					"markdownDescription": "How many changed lines in a row a moved block may contain. Those lines keep their normal diff colors."
+				},
+				"betterdiff.review.baseAction": {
+					"type": "string",
+					"enum": [
+						"label",
+						"icon",
+						"menu"
+					],
+					"enumDescriptions": [
+						"A \"Set base here\" button on the commit the pointer is on.",
+						"A flag icon on the commit the pointer is on.",
+						"Nothing on the row: only the commit's context menu."
+					],
+					"default": "label",
+					"markdownDescription": "How a commit of the Commits view offers **Set Review Base Here**. The context menu has it either way."
+				},
+				"betterdiff.review.scopeFiles": {
+					"type": "string",
+					"enum": [
+						"filter",
+						"dim",
+						"off"
+					],
+					"enumDescriptions": [
+						"List only the files the open commit changed.",
+						"List every file, and dim those the open commit didn't change.",
+						"Leave the Branch view alone."
+					],
+					"default": "filter",
+					"markdownDescription": "What the Branch view's comparison with the base does while a commit is open in the Commits view."
+				},
+				"betterdiff.review.dimReviewed": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "In a comparison's diff, dim the lines that commits marked reviewed wrote (on the right) or deleted (on the left), so what is left to look at stands out."
 				}
 			}
 		}

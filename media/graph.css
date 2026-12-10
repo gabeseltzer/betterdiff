@@ -162,3 +162,137 @@ body {
 #list:focus-within .row.selected .status {
 	color: inherit;
 }
+
+/* review: a checkbox per commit (reviewed) and per file (viewed) */
+.check {
+	box-sizing: border-box;
+	flex: none;
+	width: 14px;
+	height: 14px;
+	margin-left: 8px;
+	border: 1px solid var(--vscode-checkbox-border, var(--vscode-descriptionForeground));
+	border-radius: 3px;
+	position: relative;
+}
+
+.check.round {
+	border-radius: 50%;
+}
+
+.check.none {
+	border-color: transparent;
+}
+
+.check.on {
+	background: var(--vscode-gitDecoration-addedResourceForeground, #73c991);
+	border-color: var(--vscode-gitDecoration-addedResourceForeground, #73c991);
+}
+
+.check.round.on {
+	background: var(--vscode-focusBorder, #3794ff);
+	border-color: var(--vscode-focusBorder, #3794ff);
+}
+
+.check.on::after {
+	content: "";
+	position: absolute;
+	left: 4px;
+	top: 1px;
+	width: 3px;
+	height: 7px;
+	border: solid var(--vscode-sideBar-background, var(--vscode-editor-background));
+	border-width: 0 2px 2px 0;
+	transform: rotate(45deg);
+}
+
+.tag {
+	flex: none;
+	font-size: 0.85em;
+	opacity: 0.7;
+}
+
+.tag.warn {
+	color: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d);
+	opacity: 1;
+}
+
+.row.folded .subject {
+	opacity: 0.55;
+}
+
+/* Set Review Base Here, on the row the pointer is on: a label, an icon, or (menu) not at all */
+.act {
+	display: none;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	height: 18px;
+	padding: 0 6px;
+	border: 1px solid var(--vscode-scmGraph-historyItemBaseRefColor, #d18616);
+	border-radius: 3px;
+	color: var(--vscode-scmGraph-historyItemBaseRefColor, #d18616);
+	font-size: 0.85em;
+	line-height: 16px;
+}
+
+body:not([data-base-action="menu"]) .row:hover .act {
+	display: flex;
+}
+
+body[data-base-action="icon"] .act {
+	border-color: transparent;
+	padding: 0 2px;
+}
+
+body[data-base-action="icon"] .act-label,
+body:not([data-base-action="icon"]) .act .flag {
+	display: none;
+}
+
+.flag {
+	flex: none;
+}
+
+.flag path {
+	fill: none;
+	stroke: var(--vscode-scmGraph-historyItemBaseRefColor, #d18616);
+	stroke-width: 1.3px;
+}
+
+.row.divider {
+	cursor: default;
+	color: var(--vscode-scmGraph-historyItemBaseRefColor, #d18616);
+	border-top: 1px dashed var(--vscode-scmGraph-historyItemBaseRefColor, #d18616);
+	box-sizing: border-box;
+}
+
+.row.divider .subject {
+	font-weight: 600;
+}
+
+.fold {
+	flex: none;
+	height: 18px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: 3px;
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font: inherit;
+	font-size: 0.85em;
+	line-height: 18px;
+	cursor: pointer;
+}
+
+.fold:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.badge.remote {
+	border-style: dashed;
+}
+
+.tag.amended {
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}

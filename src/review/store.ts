@@ -1,0 +1,44 @@
+// What has been reviewed, kept per repository and branch. No vscode import.
+
+/** The part of vscode.Memento the store needs. */
+export interface Memento {
+	get<T>(key: string): T | undefined;
+	update(key: string, value: unknown): PromiseLike<void>;
+}
+
+export interface ReviewData {
+	/** reviewed commits by patch id, so a rebase keeps them; the subject tells an amended one */
+	reviewed: Record<string, { subject: string; /** the commit as it was reviewed */ sha?: string }>;
+	/** the commit the branch comparison starts from, in place of the merge base */
+	base?: { sha: string; patchId: string };
+	/** viewed files: scope (a comparison's id, or `commit:<patch id>`) → path → what was viewed */
+	viewed: Record<string, Record<string, string>>;
+}
+
+const empty = (): ReviewData => ({ reviewed: {}, viewed: {} });
+
+export class ReviewStore {
+	constructor(private readonly memento: Memento, private readonly changed: () => void = () => { }) { }
+
+	private key(root: string, branch: string): string {
+		return `betterdiff.review:${root}:${branch}`;
+	}
+
+	/** A copy: change it with `update`. */
+	data(root: string, branch: string): ReviewData {
+		const stored = this.memento.get<Partial<ReviewData>>(this.key(root, branch));
+		return structuredClone({ ...empty(), ...stored });
+	}
+
+	async update(root: string, branch: string, change: (data: ReviewData) => void): Promise<void> {
+		const data = this.data(root, branch);
+		change(data);
+		for (const [scope, files] of Object.entries(data.viewed)) {
+			if (Object.keys(files).length === 0) {
+				delete data.viewed[scope];
+			}
+		}
+		await this.memento.update(this.key(root, branch), data);
+		this.changed();
+	}
+}

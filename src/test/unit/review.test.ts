@@ -1,0 +1,233 @@
+import * as assert from 'node:assert/strict';
+import { gitRunner, memoized } from '../../git/exec';
+import { ReviewController } from '../../review/controller';
+import { blameLines, deletedLines, patchIdOf, patchText } from '../../review/state';
+import { type Memento, ReviewStore } from '../../review/store';
+import { graphRows } from '../../views/graph';
+import { type CommitNode, type ComparisonNode, type Settings, childrenOf } from '../../views/nodes';
+import { type RootContext, branchRoots, commitGraph, commitRoots, currentReview } from '../../views/roots';
+import { TestRepo, lines } from '../repo';
+
+const LIST: Settings = { layout: 'list', commitsOrder: 'oldestFirst', includeWorkingTree: false };
+
+function memento(): Memento {
+	const values = new Map<string, unknown>();
+	return {
+		get: <T>(key: string) => values.get(key) as T | undefined,
+		update: async (key, value) => {
+			values.set(key, value);
+		},
+	};
+}
+
+/** master: base; feature: "a" (a.ts), "b" (b.ts), "c" (a.ts again, c.ts). */
+function featureRepo() {
+	const repo = new TestRepo();
+	repo.commit('base', { 'a.ts': lines('one', 'two', 'three'), 'README.md': lines('# test') });
+	repo.git('checkout', '-q', '-b', 'feature');
+	const a = repo.commit('a', { 'a.ts': lines('one', 'two', 'three', 'four') });
+	const b = repo.commit('b', { 'b.ts': lines('b') });
+	const c = repo.commit('c', { 'a.ts': lines('zero', 'one', 'two', 'three', 'four'), 'c.ts': lines('c') });
+	return { repo, a, b, c };
+}
+
+suite('review', function () {
+	this.timeout(60000);
+	const repos: TestRepo[] = [];
+	teardown(() => {
+		for (const r of repos.splice(0)) {
+			r.dispose();
+		}
+	});
+	const setup = () => {
+		const made = featureRepo();
+		repos.push(made.repo);
+		const store = new ReviewStore(memento());
+		const context = (): RootContext => ({
+			git: memoized(gitRunner(made.repo.dir)), root: made.repo.dir, settings: LIST, baseBranch: '', pullRequests: async () => undefined,
+			review: (branch) => store.data(made.repo.dir, branch),
+		});
+		return { ...made, store, context, review: new ReviewController(store, context) };
+	};
+	const state = async (context: () => RootContext) => (await currentReview(context()))!.state;
+	const branchFiles = async (context: () => RootContext) => {
+		const [base] = await branchRoots(context()) as [ComparisonNode];
+		await childrenOf(base, LIST);
+		return base;
+	};
+
+	test('a patch id ignores where the lines are and how they are indented', () => {
+		const diff = (at: number, indent: string) => lines('diff --git a/x b/x', 'index 111..222 100644', '--- a/x', '+++ b/x', `@@ -${at},2 +${at},3 @@`, ' context', `+${indent}added`, '-removed');
+		assert.equal(patchIdOf(diff(3, '')), patchIdOf(diff(40, '\t')));
+		assert.notEqual(patchIdOf(diff(3, '')), patchIdOf(diff(3, '').replace('added', 'other')));
+	});
+
+	test('reviewed commits right above the base can be folded into it', async () => {
+		const { a, b, c, context, review } = setup();
+		await review.setReviewed(b);
+		let s = await state(context);
+		assert.deepEqual([...s.reviewed], [b]);
+		assert.equal(s.fold, undefined, 'a is in the way');
+
+		await review.setReviewed(a);
+		s = await state(context);
+		assert.deepEqual(s.fold && [s.fold.to.sha, s.fold.count], [b, 2]);
+		assert.equal(s.base, undefined);
+
+		assert.equal(await review.fold(), true);
+		s = await state(context);
+		assert.equal(s.base?.sha, b);
+		assert.deepEqual([...s.folded].sort(), [a, b].sort());
+		assert.equal(s.fold, undefined);
+
+		const base = await branchFiles(context);
+		assert.equal(base.label, 'feature ↔ review base');
+		assert.equal(base.cmp.base, b);
+		assert.deepEqual(base.files!.map((f) => f.change.path), ['a.ts', 'c.ts']);
+
+		await review.setReviewed(c);
+		assert.equal((await state(context)).fold?.count, 1);
+		await review.resetBase();
+		assert.equal((await branchFiles(context)).label, 'feature ↔ master');
+	});
+
+	test('the base can sit above a commit that is not reviewed', async () => {
+		const { a, b, context, review } = setup();
+		await review.setBase(b);
+		const s = await state(context);
+		assert.equal(s.base?.sha, b);
+		assert.deepEqual([...s.reviewed], []);
+		assert.ok(s.folded.has(a));
+		await review.setBase(a, true);
+		assert.deepEqual([...(await state(context)).reviewed], [a]);
+	});
+
+	test('a rebase keeps what is reviewed and where the base is; an amended commit is told', async () => {
+		const { repo, a, b, context, review } = setup();
+		await review.setReviewed(a);
+		await review.setReviewed(b);
+		await review.fold();
+
+		repo.git('checkout', '-q', 'master');
+		repo.commit('elsewhere', { 'other.ts': lines('other') });
+		repo.git('checkout', '-q', 'feature');
+		repo.git('rebase', '-q', 'master');
+		let s = await state(context);
+		assert.notEqual(s.commits[0].sha, a);
+		assert.deepEqual(s.commits.map((c) => [c.subject, s.reviewed.has(c.sha)]), [['a', true], ['b', true], ['c', false]]);
+		assert.equal(s.base?.subject, 'b');
+		assert.deepEqual([...s.amended], []);
+
+		// b is rewritten: it isn't the commit that was reviewed any more
+		repo.git('reset', '-q', '--hard', 'HEAD~1');
+		repo.write({ 'b.ts': lines('b', 'and more') });
+		repo.git('commit', '-q', '-a', '--amend', '--no-edit');
+		s = await state(context);
+		assert.deepEqual(s.commits.map((c) => [c.subject, s.reviewed.has(c.sha), s.amended.has(c.sha)]), [['a', true, false], ['b', false, true]]);
+		assert.equal(s.base, undefined, 'the commit the base was at is gone');
+
+		// what the amend changed: the commit as it was reviewed against the commit as it is
+		const now = s.commits[1].sha;
+		assert.equal(s.amendedFrom.get(now), b, 'reviewed before the rebase, as b');
+		const git = gitRunner(repo.dir);
+		const [before, after] = [await patchText(git, b), await patchText(git, now)];
+		assert.ok(before?.includes('+b') && !before.includes('+and more'));
+		assert.ok(after?.includes('+and more'));
+		assert.equal(await patchText(git, '0123456789012345678901234567890123456789'), undefined);
+	});
+
+	test('a file stays viewed until what it shows changes', async () => {
+		const { repo, context, review } = setup();
+		let base = await branchFiles(context);
+		const file = (path: string) => base.files!.find((f) => f.change.path === path)!;
+		await review.setViewed(file('a.ts'), true);
+		await review.setViewed(file('b.ts'), true);
+		base = await branchFiles(context);
+		assert.deepEqual([...await review.viewedIn(base)].sort(), ['a.ts', 'b.ts']);
+
+		repo.commit('d', { 'a.ts': lines('zero', 'one', 'two', 'three', 'four', 'five') });
+		base = await branchFiles(context);
+		assert.deepEqual([...await review.viewedIn(base)], ['b.ts'], 'a.ts changed since it was viewed');
+
+		await review.setViewed(file('b.ts'), false);
+		assert.deepEqual([...await review.viewedIn(await branchFiles(context))], []);
+	});
+
+	test('a commit whose files are all viewed is reviewed', async () => {
+		const { c, context, review } = setup();
+		const commits = await commitRoots(context()) as CommitNode[];
+		const last = commits[commits.length - 1];
+		assert.equal(last.commit.sha, c);
+		await childrenOf(last, LIST);
+		const [first, second] = last.files!;
+		await review.setViewed(first, true);
+		assert.deepEqual([...(await state(context)).reviewed], []);
+		assert.deepEqual([...await review.viewedIn(last)], [first.change.path]);
+		await review.setViewed(second, true);
+		assert.deepEqual([...(await state(context)).reviewed], [c]);
+		// viewed in the commit is not viewed in the branch
+		assert.deepEqual([...await review.viewedIn(await branchFiles(context))], []);
+
+		// and not reviewed any more once one of them isn't viewed
+		await review.setViewed(first, false);
+		assert.deepEqual([...(await state(context)).reviewed], []);
+		assert.deepEqual([...await review.viewedIn(last)], [second.change.path]);
+	});
+
+	test('a commit marked reviewed has its files viewed, and neither once it is unmarked', async () => {
+		const { c, context, review } = setup();
+		const commit = async () => {
+			const commits = await commitRoots(context()) as CommitNode[];
+			const last = commits[commits.length - 1];
+			await childrenOf(last, LIST);
+			return last;
+		};
+		await review.setReviewed(c);
+		assert.deepEqual([...await review.viewedIn(await commit())].sort(), ['a.ts', 'c.ts']);
+		await review.setReviewed(c, false);
+		assert.deepEqual([...await review.viewedIn(await commit())], []);
+		await review.setBase(c, true);
+		assert.deepEqual([...await review.viewedIn(await commit())].sort(), ['a.ts', 'c.ts']);
+	});
+
+	test('the graph has the review base and each commit\'s state', async () => {
+		const { a, b, context, review } = setup();
+		let graph = await commitGraph(context());
+		assert.equal(graph.divider?.set, false);
+		assert.equal(graph.rows.find((r) => r.sha === graph.divider?.before)?.boundary, true, 'unset, it is above the merge base');
+
+		await review.setReviewed(a);
+		await review.setBase(a);
+		await review.setReviewed(b);
+		graph = await commitGraph(context());
+		assert.equal(graph.divider?.before, a);
+		assert.deepEqual(graph.divider?.fold, { sha: b, count: 1 });
+		const said = graphRows(graph).map((r) => [r.subject, r.review && [r.review.reviewed, r.review.folded]]);
+		assert.deepEqual(said, [['c', [false, false]], ['b', [true, false]], ['a', [true, true]], ['base', undefined]]);
+	});
+
+	test('blame says which commit wrote each line since the base', async () => {
+		const { repo, a, c } = setup();
+		const git = gitRunner(repo.dir);
+		const blamed = await blameLines(git, repo.git('rev-parse', 'master'), c, 'a.ts');
+		assert.deepEqual([...blamed].sort(([x], [y]) => x - y), [[1, c], [5, a]]);
+	});
+
+	test('a reverse blame says which commit deleted each line of the base', async () => {
+		const { repo, a, b, c } = setup();
+		// d deletes "two" (line 2 at master), e deletes "three" (line 3)
+		const d = repo.commit('d', { 'a.ts': lines('zero', 'one', 'three', 'four') });
+		const e = repo.commit('e', { 'a.ts': lines('zero', 'one', 'four') });
+		const git = gitRunner(repo.dir);
+		const master = repo.git('rev-parse', 'master');
+		const deleted = await deletedLines(git, master, e, 'a.ts', [a, b, c, d, e]);
+		assert.deepEqual([...deleted].sort(([x], [y]) => x - y), [[2, d], [3, e]]);
+		// from a base inside the branch, and with the working tree as the head
+		repo.write({ 'a.ts': lines('zero', 'four') });
+		try {
+			assert.deepEqual([...await deletedLines(git, d, ':working-tree:', 'a.ts', [a, b, c, d, e])], [[3, e]], '"three" is line 3 at d; "one" is only gone on disk');
+		} finally {
+			repo.git('checkout', '-q', '--', 'a.ts');
+		}
+	});
+});

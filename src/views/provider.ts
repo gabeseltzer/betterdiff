@@ -2,10 +2,12 @@
 import * as vscode from 'vscode';
 import { type MoveIndex, movedLineCount } from '../moves/annotate';
 import type { FileChange, Status } from '../git/model';
-import { type CommitNode, type ComparisonNode, type Direction, type FileNode, type Node, type Settings, ago, childrenOf, firstFile, locate, message, nextFile, nextStep } from './nodes';
+import { type CommitNode, type ComparisonNode, type Direction, type FileNode, type Node, type Settings, BRANCH_COMPARISON, ago, childrenOf, firstFile, locate, message, nextFile, nextStep } from './nodes';
 
 /** File rows get their status letter and color from this scheme, not from the file on disk. */
 export const STATUS_SCHEME = 'betterdiff-status';
+
+const DIMMED = 'dim';
 
 export const STATUS: Record<Status, { letter: string; color: string; text: string }> = {
 	'A': { letter: 'A', color: 'gitDecoration.addedResourceForeground', text: 'Added' },
@@ -24,7 +26,9 @@ export class StatusDecorations implements vscode.FileDecorationProvider {
 			return undefined;
 		}
 		const s = STATUS[uri.query as Status];
-		return s && { badge: s.letter, color: new vscode.ThemeColor(s.color), tooltip: s.text };
+		// a file the picked commit didn't change, when those are dimmed and not left out
+		const color = uri.fragment === DIMMED ? 'disabledForeground' : s?.color;
+		return s && { badge: s.letter, color: new vscode.ThemeColor(color), tooltip: s.text };
 	}
 }
 
@@ -34,6 +38,10 @@ export interface ProviderHost {
 	movesFor(owner: ComparisonNode | CommitNode): Promise<MoveIndex | undefined>;
 	/** A click on a conflicted file of a rebased branch opens the merge editor, not the diff. */
 	conflictsInMergeEditor(): boolean;
+	/** The files of an owner (already loaded) that are marked viewed. Without it, no checkboxes. */
+	viewedIn?(owner: ComparisonNode | CommitNode): Promise<ReadonlySet<string>>;
+	/** A commit is picked and its files are to stand out: the paths it changed. */
+	scopeDim?(): ReadonlySet<string> | undefined;
 }
 
 export class DiffTreeProvider implements vscode.TreeDataProvider<Node> {
@@ -62,6 +70,9 @@ export class DiffTreeProvider implements vscode.TreeDataProvider<Node> {
 			return this.roots();
 		}
 		const children = await childrenOf(node, this.host.settings());
+		if ((node.kind === 'comparison' || node.kind === 'commit') && node.viewed === undefined && this.host.viewedIn) {
+			node.viewed = await this.host.viewedIn(node).catch(() => new Set<string>());
+		}
 		if ((node.kind === 'comparison' || node.kind === 'commit') && node.moves === undefined) {
 			// the file rows say how much of each file only moved, once that's known
 			void this.host.movesFor(node).then((moves) => {
@@ -148,7 +159,15 @@ export class DiffTreeProvider implements vscode.TreeDataProvider<Node> {
 				const slash = change.path.lastIndexOf('/');
 				const item = new vscode.TreeItem(change.path.slice(slash + 1), None);
 				item.id = node.id;
-				item.resourceUri = vscode.Uri.from({ scheme: STATUS_SCHEME, path: '/' + change.path, query: change.status });
+				const scope = owner.id === BRANCH_COMPARISON ? this.host.scopeDim?.() : undefined;
+				const dimmed = scope !== undefined && !scope.has(change.path) && !(change.oldPath !== undefined && scope.has(change.oldPath));
+				item.resourceUri = vscode.Uri.from({ scheme: STATUS_SCHEME, path: '/' + change.path, query: change.status, fragment: dimmed ? DIMMED : undefined });
+				if (owner.viewed) {
+					item.checkboxState = {
+						state: owner.viewed.has(change.path) ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked,
+						tooltip: owner.viewed.has(change.path) ? 'Viewed' : 'Mark as viewed',
+					};
+				}
 				const inList = this.host.settings().layout === 'list';
 				item.description = [inList && slash > 0 && change.path.slice(0, slash), describe(change, owner.moves)].filter(Boolean).join(' · ') || undefined;
 				item.tooltip = [

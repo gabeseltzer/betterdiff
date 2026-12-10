@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { MoveIndex } from '../moves/annotate';
-import { type RowModel, graphRows } from './graph';
+import { type DividerModel, type RowModel, dividerModel, graphRows } from './graph';
 import { type CommitNode, type ComparisonNode, type FileNode, type MessageNode, type Settings, childrenOf } from './nodes';
 import { type DiffTreeProvider, STATUS, describe } from './provider';
 import type { CommitGraph } from './roots';
@@ -17,6 +17,19 @@ export interface GraphHost {
 	settings(): Settings;
 	movesFor(owner: ComparisonNode | CommitNode): Promise<MoveIndex | undefined>;
 	open(file: FileNode): Promise<void>;
+	review: {
+		/** how a row offers Set Review Base Here: 'label', 'icon' or 'menu' (the context menu only) */
+		baseAction(): string;
+		toggle(sha: string): Promise<void>;
+		setBase(sha: string): Promise<void>;
+		fold(): Promise<unknown>;
+		setViewed(file: FileNode, viewed: boolean): Promise<void>;
+		viewedIn(owner: ComparisonNode | CommitNode): Promise<ReadonlySet<string>>;
+	};
+	/** what changed in a commit since it was reviewed */
+	showAmended(sha: string): Promise<void>;
+	/** a commit was opened (or, without one, closed): the Branch view follows it */
+	pick(owner: ComparisonNode | CommitNode | undefined): void;
 }
 
 interface FileModel {
@@ -26,6 +39,7 @@ interface FileModel {
 	tooltip: string;
 	letter: string;
 	status: string;
+	viewed: boolean;
 }
 
 interface MessageModel {
@@ -39,10 +53,16 @@ type FromWebview =
 	| { type: 'files'; id: string }
 	| { type: 'open'; id: string }
 	| { type: 'command'; command: string }
+	| { type: 'review'; sha: string }
+	| { type: 'base'; sha: string }
+	| { type: 'fold' }
+	| { type: 'viewed'; id: string; viewed: boolean }
+	| { type: 'amended'; sha: string }
+	| { type: 'pick'; id?: string }
 	| { type: 'rendered'; rows: number; files: number };
 
 type ToWebview =
-	| { type: 'model'; rows: RowModel[]; messages: MessageModel[] }
+	| { type: 'model'; rows: RowModel[]; messages: MessageModel[]; divider?: DividerModel; baseAction: string }
 	| { type: 'files'; id: string; files: FileModel[] }
 	| { type: 'select'; id: string; owner: string };
 
@@ -101,6 +121,7 @@ export class GraphView implements vscode.WebviewViewProvider {
 	private async postModel(): Promise<void> {
 		const generation = ++this.generation;
 		let rows: RowModel[] = [];
+		let divider: DividerModel | undefined;
 		let said: MessageNode[] = [];
 		try {
 			const graph = await this.host.graph();
@@ -110,6 +131,7 @@ export class GraphView implements vscode.WebviewViewProvider {
 				said = graph.empty;
 			} else {
 				rows = graphRows(graph);
+				divider = dividerModel(graph);
 			}
 		} catch (e) {
 			said = [{ kind: 'message', id: 'commits/error', label: e instanceof Error ? e.message : String(e) }];
@@ -118,7 +140,7 @@ export class GraphView implements vscode.WebviewViewProvider {
 			return; // a newer one is on its way
 		}
 		this.commands = new Set(said.flatMap((m) => m.command?.command ?? []));
-		this.post({ type: 'model', rows, messages: said.map((m) => ({ label: m.label, description: m.description, command: m.command?.command })) });
+		this.post({ type: 'model', rows, messages: said.map((m) => ({ label: m.label, description: m.description, command: m.command?.command })), divider, baseAction: this.host.review.baseAction() });
 	}
 
 	private async receive(message: FromWebview): Promise<void> {
@@ -139,6 +161,32 @@ export class GraphView implements vscode.WebviewViewProvider {
 					await vscode.commands.executeCommand(message.command);
 				}
 				return;
+			case 'review':
+				return this.host.review.toggle(message.sha);
+			case 'base':
+				return this.host.review.setBase(message.sha);
+			case 'fold':
+				await this.host.review.fold();
+				return;
+			case 'viewed': {
+				const node = await this.host.provider.locate(message.id);
+				if (node?.kind === 'file') {
+					await this.host.review.setViewed(node, message.viewed);
+				}
+				return;
+			}
+			case 'amended':
+				return this.host.showAmended(message.sha);
+			case 'pick': {
+				const node = message.id === undefined ? undefined : await this.host.provider.locate(message.id);
+				if (node?.kind === 'commit' || node?.kind === 'comparison') {
+					await childrenOf(node, this.host.settings());
+					this.host.pick(node);
+				} else {
+					this.host.pick(undefined);
+				}
+				return;
+			}
 			case 'rendered':
 				this.rendered = { rows: message.rows, files: message.files };
 				return;
@@ -152,7 +200,9 @@ export class GraphView implements vscode.WebviewViewProvider {
 			return this.post({ type: 'files', id, files: [] });
 		}
 		await childrenOf(node, this.host.settings());
-		const send = () => this.post({ type: 'files', id, files: (node.files ?? []).map((f) => fileModel(f, node.moves)) });
+		const viewed = await this.host.review.viewedIn(node).catch(() => new Set<string>());
+		node.viewed = viewed;
+		const send = () => this.post({ type: 'files', id, files: (node.files ?? []).map((f) => fileModel(f, node.moves, viewed)) });
 		send();
 		if (node.moves === undefined) {
 			const moves = await this.host.movesFor(node).catch(() => undefined);
@@ -164,7 +214,7 @@ export class GraphView implements vscode.WebviewViewProvider {
 	}
 }
 
-function fileModel(file: FileNode, moves: MoveIndex | undefined): FileModel {
+function fileModel(file: FileNode, moves: MoveIndex | undefined, viewed: ReadonlySet<string>): FileModel {
 	const { change } = file;
 	const slash = change.path.lastIndexOf('/');
 	const status = STATUS[change.status];
@@ -175,5 +225,6 @@ function fileModel(file: FileNode, moves: MoveIndex | undefined): FileModel {
 		tooltip: [change.path, change.oldPath && `${status.text.toLowerCase()} from ${change.oldPath}`].filter(Boolean).join('\n'),
 		letter: status.letter,
 		status: change.status === '?' ? 'untracked' : change.status,
+		viewed: viewed.has(change.path),
 	};
 }
