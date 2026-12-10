@@ -226,6 +226,39 @@ export async function fileAt(git: Git, rev: string, path: string): Promise<strin
 	return await tryRun(git, ['show', `${rev}:${path.replace(/\\/g, '/')}`]) ?? '';
 }
 
+/** An entry of a tree: a file (`blob`), a folder (`tree`) or a submodule (`commit`). */
+export interface TreeEntry {
+	/** relative to the root */
+	path: string;
+	type: 'blob' | 'tree' | 'commit';
+	/** in bytes; 0 for a folder or a submodule */
+	size: number;
+}
+
+/** `git ls-tree -l -z` output. */
+export function parseLsTree(out: string): TreeEntry[] {
+	return out.split('\0').filter(Boolean).map((line) => {
+		const tab = line.indexOf('\t');
+		const [, type, , size] = line.slice(0, tab).split(/\s+/);
+		return { path: line.slice(tab + 1), type: type as TreeEntry['type'], size: Number(size) || 0 };
+	});
+}
+
+const lsTree = async (git: Git, rev: string, ...paths: string[]) =>
+	parseLsTree(await tryRun(git, ['--literal-pathspecs', 'ls-tree', '-l', '-z', rev, '--', ...paths]) ?? '');
+
+/** What `path` (relative to the root, '' for the root) is at `rev`; undefined when it isn't there. */
+export async function entryAt(git: Git, rev: string, path: string): Promise<TreeEntry | undefined> {
+	path = path.replace(/\\/g, '/');
+	return path === '' ? { path, type: 'tree', size: 0 } : (await lsTree(git, rev, path))[0];
+}
+
+/** The files and folders directly in the folder `path` at `rev`. */
+export async function entriesIn(git: Git, rev: string, path: string): Promise<TreeEntry[]> {
+	path = path.replace(/\\/g, '/');
+	return path === '' ? lsTree(git, rev) : lsTree(git, rev, path + '/');
+}
+
 /** The working tree differs from HEAD, or has untracked files. */
 export async function isDirty(git: Git): Promise<boolean> {
 	return ((await tryRun(git, ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules'])) ?? '').trim() !== '';

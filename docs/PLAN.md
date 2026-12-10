@@ -29,7 +29,7 @@ src/moves/service.ts   moves per comparison, cached
 src/views/nodes.ts     tree nodes, lazy children, Next/Previous File and Commit (also no vscode)
 src/views/roots.ts     the top level of each view (also no vscode)
 src/views/provider.ts  TreeDataProvider, status badges
-src/content.ts         `betterdiff:` documents: a file at a commit, an empty side, a moved block
+src/content.ts         the read-only `betterdiff:` file system: a file at a commit, an empty side, a moved block
 src/diffOpener.ts      opens diffs; knows which of ours is in front; go to / compare a move
 src/moves/decorator.ts editor decorations for moved code
 src/repo.ts            repository discovery; watches HEAD and refs
@@ -67,6 +67,7 @@ Decisions:
 - Stack from `gh` pull requests plus history; open a layer's pull request.
 - Moved code: dimming, labels, hover links, block compare, moved-line counts in the list.
 - Unit tests (mocha) and integration tests (@vscode/test-cli).
+- Breadcrumbs on the sides of a diff that are not on disk, as on a file on disk.
 
 ## Next
 
