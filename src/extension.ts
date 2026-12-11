@@ -8,14 +8,16 @@ import { checkoutBranch, short } from './git/model';
 import type { MoveIndex } from './moves/annotate';
 import { MoveDecorator } from './moves/decorator';
 import { MovesService } from './moves/service';
-import { Repositories } from './repo';
+import { type RepoRoot, Repositories, samePath } from './repo';
 import { ReviewController } from './review/controller';
 import { ReviewDecorator, type ReviewedLine, type ReviewedSides } from './review/decorator';
 import { blameLines, deletedLines, patchText } from './review/state';
 import { ReviewStore } from './review/store';
+import { type GitExtension, SelectionFollower } from './scm';
 import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type Direction, type FileNode, type Node, type Settings, childrenOf, stepOf } from './views/nodes';
 import { GraphView } from './views/graphView';
 import { DiffTreeProvider, StatusDecorations } from './views/provider';
+import { RepositoriesProvider, describeRoot, rootIcon } from './views/repositories';
 import { type RootContext, branchRoots, commitGraph, commitRoots, stackRoots } from './views/roots';
 
 const PR_CACHE_MS = 5 * 60 * 1000;
@@ -45,6 +47,7 @@ export interface Api {
 	readonly decorator: MoveDecorator;
 	readonly review: ReviewController;
 	readonly reviewDecorator: ReviewDecorator;
+	readonly repositories: Repositories;
 	refresh(): Promise<void>;
 }
 
@@ -68,9 +71,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		owner.moves = index;
 		return index;
 	};
-	// What is reviewed: kept per repository and branch in the workspace's state.
+	// What is reviewed: kept per repository and branch in the workspace's state. A repository's
+	// worktrees share it, so a branch's review is there in whichever of them it is checked out.
 	let reviewChanged = () => { };
-	const store = new ReviewStore(context.workspaceState, () => reviewChanged());
+	const store = new ReviewStore(context.workspaceState, () => reviewChanged(), (root) => repos.home(root));
 	const review = new ReviewController(store, () => rootContext());
 	const reviewDecorator = new ReviewDecorator();
 	// the lines of a comparison's file that reviewed commits wrote (right) and deleted (left)
@@ -162,6 +166,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		branch: vscode.window.createTreeView('betterdiff.branch', { treeDataProvider: providers.branch, showCollapseAll: true, manageCheckboxStateManually: true }),
 		stack: vscode.window.createTreeView('betterdiff.stack', { treeDataProvider: providers.stack, showCollapseAll: true, manageCheckboxStateManually: true }),
 	};
+	const repositories = new RepositoriesProvider(repos);
+	const repositoriesView = vscode.window.createTreeView('betterdiff.repositories', { treeDataProvider: repositories });
+	// The one the views show is the row selected, as in the Source Control view. Only while the
+	// view is open: revealing a row would open it.
+	const showActiveRepository = () => {
+		const active = repos.entry(repos.active);
+		if (active && repositoriesView.visible) {
+			void Promise.resolve(repositoriesView.reveal(active, { select: true, focus: false })).catch(() => { });
+		}
+	};
+	// a row of the Repositories view
+	const onRoot = (run: (entry: RepoRoot) => unknown) => (entry?: Partial<RepoRoot>) => {
+		const known = repos.entry(entry?.root);
+		return known && run(known);
+	};
+	const openFolder = (forceNewWindow: boolean) => onRoot((entry) => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(entry.root), { forceNewWindow }));
 	// a file's checkbox: viewed
 	const checked = async (e: vscode.TreeCheckboxChangeEvent<Node>) => {
 		for (const [node, state] of e.items) {
@@ -171,7 +191,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		}
 	};
 	const describeBranch = () => {
-		const name = repos.active && repos.roots.length > 1 ? path.basename(repos.active) : undefined;
+		const name = repos.active && repos.entries.length > 1 ? path.basename(repos.active) : undefined;
+		showActiveRepository();
 		const only = picked && scopeFiles() !== 'off' ? `${scopeFiles() === 'filter' ? 'only' : 'highlighting'} ${picked.label}` : undefined;
 		views.branch.description = [name, only].filter(Boolean).join(' · ') || undefined;
 	};
@@ -214,6 +235,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			providers[key].refresh();
 		}
 		graph.refresh();
+		repositories.refresh();
 		describeBranch();
 	};
 	reviewChanged = () => {
@@ -324,7 +346,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	};
 
 	context.subscriptions.push(
-		repos, decorator, reviewDecorator, opener, ...Object.values(views),
+		repos, decorator, reviewDecorator, opener, ...Object.values(views), repositoriesView,
+		repositoriesView.onDidChangeVisibility(showActiveRepository),
+		vscode.commands.registerCommand('betterdiff.worktree.open', openFolder(false)),
+		vscode.commands.registerCommand('betterdiff.worktree.openInNewWindow', openFolder(true)),
+		vscode.commands.registerCommand('betterdiff.worktree.copyBranchName', onRoot((entry) => entry.branch && vscode.env.clipboard.writeText(entry.branch))),
+		vscode.commands.registerCommand('betterdiff.worktree.copyCommitHash', onRoot((entry) => entry.head && vscode.env.clipboard.writeText(entry.head))),
+		vscode.commands.registerCommand('betterdiff.worktree.copyPath', onRoot((entry) => vscode.env.clipboard.writeText(entry.root))),
 		views.branch.onDidChangeCheckboxState(checked),
 		views.stack.onDidChangeCheckboxState(checked),
 		vscode.window.registerWebviewViewProvider('betterdiff.commits', graph),
@@ -415,10 +443,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			// don't wait for the watcher on HEAD
 			repos.invalidate();
 		}),
-		vscode.commands.registerCommand('betterdiff.selectRepository', async () => {
-			const picked = await vscode.window.showQuickPick(repos.roots.map((root) => ({ label: path.basename(root), description: root, root })), { placeHolder: 'Repository to show in Better Diff' });
-			if (picked) {
-				await repos.select(picked.root);
+		// From a row of the Repositories view (its root), or to pick one.
+		vscode.commands.registerCommand('betterdiff.selectRepository', async (root?: string) => {
+			if (typeof root !== 'string') {
+				const items = repos.entries.map((entry) => ({
+					label: `$(${rootIcon(entry)}) ${path.basename(entry.root)}`,
+					description: [describeRoot(entry, true), repos.active && samePath(entry.root, repos.active) ? 'shown' : undefined].filter(Boolean).join(' · '),
+					detail: entry.root, root: entry.root,
+				}));
+				root = (await vscode.window.showQuickPick(items, { placeHolder: 'Repository or worktree to show in Better Diff', matchOnDescription: true, matchOnDetail: true }))?.root;
+			}
+			if (root && repos.entry(root)) {
+				await repos.select(root);
 			}
 		}),
 		vscode.commands.registerCommand('betterdiff.setBaseBranch', async () => {
@@ -438,7 +474,42 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	);
 
 	await repos.discover();
-	return { views: providers, graph, opener, decorator, review, reviewDecorator, refresh: () => repos.discover() };
+	followSourceControl(context, repos);
+	return { views: providers, graph, opener, decorator, review, reviewDecorator, repositories: repos, refresh: () => repos.discover() };
+}
+
+/**
+ * The repository or worktree selected alone in the Source Control view becomes the one shown
+ * here. Not the other way round: VS Code has nothing for an extension to select one with.
+ */
+function followSourceControl(context: vscode.ExtensionContext, repos: Repositories): void {
+	const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
+	if (!extension) {
+		return;
+	}
+	const follow = async (root: string) => {
+		if (!config().get('followSourceControl', true)) {
+			return;
+		}
+		if (!repos.entry(root)) {
+			// a worktree made a moment ago
+			await repos.discover();
+		}
+		const entry = repos.entry(root);
+		if (entry && !(repos.active && samePath(entry.root, repos.active))) {
+			await repos.select(entry.root);
+		}
+	};
+	let follower: SelectionFollower | undefined;
+	context.subscriptions.push({ dispose: () => follower?.dispose() });
+	void Promise.resolve(extension.activate()).then((git) => {
+		const attach = (enabled: boolean) => {
+			follower?.dispose();
+			follower = enabled ? new SelectionFollower(git.getAPI(1), (root) => void follow(root)) : undefined;
+		};
+		attach(git.enabled);
+		context.subscriptions.push(git.onDidChangeEnablement(attach));
+	}, () => { /* no git extension to follow */ });
 }
 
 export function deactivate(): void { }

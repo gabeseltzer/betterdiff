@@ -36,6 +36,20 @@ changed, and a file to open its diff. Right-click a branch name to check it out 
 request, and a commit to copy its SHA. Nothing is checked out to show a diff; both sides come from
 `git show`.
 
+**Repositories**: only when there is more than one to show: the workspace's repositories and the
+worktrees of each (`git worktree list`), whether linked by an absolute path or a relative one
+(`worktree.useRelativePaths`), laid out like the Source Control view's own list: each worktree under its repository, with the
+branch it has checked out, and the one being shown selected. Click one, or use **Select
+Repository or Worktree…** on the Branch view, and all three views show it: its branch, its files
+on disk. A worktree's context menu opens it in this window or a new one, and copies its branch
+name, commit hash or path. A worktree doesn't have to be in the workspace. Worktrees are not compared with each
+other.
+
+The repository or worktree you select in VS Code's own Source Control view is shown here too
+(`betterdiff.followSourceControl`); VS Code lists worktrees there with `git.detectWorktrees` on.
+Not the other way round: selecting one here leaves the Source Control view as it is, because VS
+Code gives an extension no way to select a repository there.
+
 Click a file to open its diff. With **Toggle Uncommitted Changes** on (the default), the right
 side is the real file on disk, so you can edit it in the diff. **Open File**, on a diff's title bar
 and on a file's row, opens the file as it is on disk, at the line the cursor is on.
@@ -84,7 +98,8 @@ and tick files off in the branch as a whole, independently.
 A commit's SHA is in its tooltip; **Copy Commit SHA** in its context menu copies it.
 
 What is reviewed is kept in the workspace's state, per repository and branch: it is yours, on this
-machine.
+machine. A repository's worktrees share it, so a branch's review follows the branch to whichever
+worktree has it checked out.
 
 ## Moved code
 
@@ -104,6 +119,7 @@ Colors: `betterdiff.movedBackground`, `betterdiff.movedAlternateBackground`,
 | Setting | Default | |
 |---|---|---|
 | `betterdiff.baseBranch` | detect | Branch to compare with. Detection: the remote's default branch, then `origin/master`, `origin/main`, `master`, `main`. |
+| `betterdiff.followSourceControl` | `true` | Show the repository or worktree selected alone in the Source Control view. |
 | `betterdiff.includeWorkingTree` | `true` | Compare with the files on disk instead of the last commit. |
 | `betterdiff.fileLayout` | `tree` | `tree` or `list`. |
 | `betterdiff.commits.order` | `oldestFirst` | The order Next / Previous Commit walk in. The graph is always newest first. |

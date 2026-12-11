@@ -18,10 +18,15 @@ export interface ReviewData {
 const empty = (): ReviewData => ({ reviewed: {}, viewed: {} });
 
 export class ReviewStore {
-	constructor(private readonly memento: Memento, private readonly changed: () => void = () => { }) { }
+	/**
+	 * `home` names the repository a worktree belongs to (its main worktree), so that a branch's
+	 * review is the same in whichever worktree the branch is checked out.
+	 */
+	constructor(private readonly memento: Memento, private readonly changed: () => void = () => { }, private readonly home: (root: string) => string = (root) => root) { }
 
 	private key(root: string, branch: string): string {
-		return `betterdiff.review:${root}:${branch}`;
+		// a detached HEAD is each worktree's own
+		return `betterdiff.review:${branch === 'HEAD' ? root : this.home(root)}:${branch}`;
 	}
 
 	/** A copy: change it with `update`. */

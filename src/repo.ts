@@ -1,15 +1,32 @@
-// The workspace's git repositories: which one the views show, and when it changed.
+// The workspace's git repositories and their worktrees: which one the views show, and when it
+// changed.
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { type Git, gitRunner, memoized, tryRun } from './git/exec';
+import { listWorktrees } from './git/worktrees';
+
+/** A working tree the views can show: a repository's own, or a worktree linked to it. */
+export interface RepoRoot {
+	root: string;
+	/** the main worktree of its repository (`root` itself unless `linked`) */
+	home: string;
+	/** a linked worktree */
+	linked: boolean;
+	/** the checked-out branch; undefined when detached */
+	branch?: string;
+	head?: string;
+}
 
 export class Repositories implements vscode.Disposable {
 	private readonly changed = new vscode.EventEmitter<void>();
 	/** The active repository changed: a checkout, a commit, a fetch, a saved file. Debounced. */
 	readonly onDidChange = this.changed.event;
 
-	private rootList: string[] = [];
+	private entryList: RepoRoot[] = [];
 	private activeRoot: string | undefined;
+	private discovery = 0;
+	/** the worktrees may have changed too: the next settled change looks for them again */
+	private stale = false;
 	private memo: Git | undefined;
 	private watchers: vscode.Disposable[] = [];
 	private timer: NodeJS.Timeout | undefined;
@@ -29,8 +46,22 @@ export class Repositories implements vscode.Disposable {
 		);
 	}
 
+	/** The repositories of the workspace folders, each followed by its linked worktrees. */
+	get entries(): readonly RepoRoot[] {
+		return this.entryList;
+	}
+
 	get roots(): readonly string[] {
-		return this.rootList;
+		return this.entryList.map((e) => e.root);
+	}
+
+	entry(root: string | undefined): RepoRoot | undefined {
+		return root === undefined ? undefined : this.entryList.find((e) => samePath(e.root, root));
+	}
+
+	/** The main worktree of the repository `root` is a worktree of. */
+	home(root: string): string {
+		return this.entry(root)?.home ?? root;
 	}
 
 	get active(): string | undefined {
@@ -59,21 +90,49 @@ export class Repositories implements vscode.Disposable {
 		return this.memo;
 	}
 
-	/** Finds the repositories of the workspace folders. */
+	/**
+	 * Finds the repositories of the workspace folders, and the worktrees of each: a workspace
+	 * folder may itself be the main worktree or a linked one, and the others are listed either way.
+	 */
 	async discover(): Promise<void> {
-		const found: string[] = [];
+		const run = ++this.discovery;
+		const found: RepoRoot[] = [];
+		const add = (entry: RepoRoot) => {
+			if (!found.some((e) => samePath(e.root, entry.root))) {
+				found.push(entry);
+			}
+		};
+		let first: string | undefined;
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
 			if (folder.uri.scheme !== 'file') {
 				continue;
 			}
 			const top = (await tryRun(this.git(folder.uri.fsPath), ['rev-parse', '--show-toplevel']))?.trim();
-			if (top && !found.some((r) => samePath(r, top))) {
-				found.push(path.normalize(top));
+			if (!top) {
+				continue;
 			}
+			const root = path.normalize(top);
+			first ??= root;
+			if (found.some((e) => samePath(e.root, root))) {
+				continue;
+			}
+			// git writes a worktree's path in full, also when it is linked by a relative one
+			const trees = await listWorktrees(this.git(root));
+			const home = trees[0] ? path.normalize(trees[0].path) : root;
+			for (const tree of trees) {
+				if (!tree.bare) {
+					add({ root: path.normalize(tree.path), home, linked: !tree.main, branch: tree.branch, head: tree.head });
+				}
+			}
+			// a git too old to list worktrees, or a path it writes another way
+			add({ root, home: root, linked: false });
 		}
-		this.rootList = found;
+		if (run !== this.discovery) {
+			return;
+		}
+		this.entryList = found;
 		const remembered = this.memento.get<string>('betterdiff.repository');
-		const next = found.find((r) => remembered && samePath(r, remembered)) ?? found[0];
+		const next = this.entry(remembered)?.root ?? first;
 		void vscode.commands.executeCommand('setContext', 'betterdiff.noRepository', found.length === 0);
 		void vscode.commands.executeCommand('setContext', 'betterdiff.multipleRepositories', found.length > 1);
 		await this.activate(next);
@@ -101,17 +160,33 @@ export class Repositories implements vscode.Disposable {
 		if (!gitDir || !commonDir || this.activeRoot !== root) {
 			return;
 		}
-		const patterns: [string, string][] = [[gitDir, 'HEAD'], [commonDir, 'packed-refs'], [commonDir, 'refs/**']];
-		for (const [dir, glob] of patterns) {
+		// A worktree added or removed, or another one's checkout: the list of worktrees changed.
+		const patterns: [string, string, boolean][] = [
+			[gitDir, 'HEAD', false], [commonDir, 'packed-refs', false], [commonDir, 'refs/**', false],
+			[commonDir, 'HEAD', true], [commonDir, 'worktrees/*', true], [commonDir, 'worktrees/*/HEAD', true],
+		];
+		for (const [dir, glob, worktrees] of patterns) {
 			const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), glob));
-			this.watchers.push(watcher, watcher.onDidChange(() => this.touch()), watcher.onDidCreate(() => this.touch()), watcher.onDidDelete(() => this.touch()));
+			const changed = () => this.touch(worktrees);
+			this.watchers.push(watcher, watcher.onDidChange(changed), watcher.onDidCreate(changed), watcher.onDidDelete(changed));
 		}
 	}
 
-	/** Something changed: forget what git said, and tell the views, once things settle. */
-	touch(): void {
+	/**
+	 * Something changed: forget what git said, and tell the views, once things settle. With
+	 * `worktrees`, look for the worktrees again first.
+	 */
+	touch(worktrees = false): void {
+		this.stale ||= worktrees;
 		clearTimeout(this.timer);
-		this.timer = setTimeout(() => this.invalidate(), 400);
+		this.timer = setTimeout(() => {
+			if (this.stale) {
+				this.stale = false;
+				void this.discover();
+			} else {
+				this.invalidate();
+			}
+		}, 400);
 	}
 
 	/** Forget what git said and tell the views now. */

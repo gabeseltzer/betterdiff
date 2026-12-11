@@ -20,6 +20,7 @@ src/git/exec.ts        run git; a per-refresh memo so the views share answers
 src/git/model.ts       branches, merge bases, changed files, commits, stack parents from history
 src/git/hunks.ts       `git diff --unified=0` parsed into deleted / added runs
 src/git/github.ts      open pull requests from `gh pr list`
+src/git/worktrees.ts   a repository's worktrees from `git worktree list`
 src/stack.ts           orders a stack from parent links (pull requests win over history)
 src/fileTree.ts        changed files as a compacted folder tree
 src/moves/detect.ts    move detection (from context-menu-editor, plus per-line matches)
@@ -28,15 +29,17 @@ src/moves/service.ts   moves per comparison, cached
 src/review/store.ts    what is reviewed, per repository and branch, in a Memento
 src/review/state.ts    patch ids; a branch's commits as reviewed / folded / amended; blame
 src/review/controller.ts  what the review commands do to the store
+src/scm.ts             follows the repository selected in the Source Control view
 --- everything above has no vscode import and is unit-tested ---
 src/views/nodes.ts     tree nodes, lazy children, Next/Previous File and Commit (also no vscode)
 src/views/roots.ts     the top level of each view (also no vscode)
 src/views/provider.ts  TreeDataProvider, status badges
+src/views/repositories.ts  the Repositories view: repositories and worktrees to pick from
 src/content.ts         the read-only `betterdiff:` file system: a file at a commit, an empty side, a moved block
 src/diffOpener.ts      opens diffs; knows which of ours is in front; go to / compare a move
 src/moves/decorator.ts editor decorations for moved code
 src/review/decorator.ts  dims the lines reviewed commits wrote
-src/repo.ts            repository discovery; watches HEAD and refs
+src/repo.ts            repository and worktree discovery; watches HEAD, refs and .git/worktrees
 src/extension.ts       wiring and commands
 ```
 
@@ -107,7 +110,10 @@ Decisions:
   save).
 - **Move arrows** across files, by porting context-menu-editor's synthesized left document; only
   with its live mode.
-- Multi-root: the views show one repository at a time (Select Repository…); submodules and
-  worktrees of other repositories aren't discovered.
+- Multi-root: the views show one repository or worktree at a time (the Repositories view);
+  submodules aren't discovered, and worktrees aren't compared with each other.
+- Selecting a repository here can't select it in the Source Control view: VS Code has no API for
+  it (`SourceControl.selected` is read-only, and no command takes a repository). Following goes
+  one way, from there to here.
 - Encoding: file contents are read as UTF-8.
 - CI workflow, icon, Marketplace metadata.

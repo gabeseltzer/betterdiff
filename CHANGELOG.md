@@ -8,6 +8,10 @@
 - A file viewed in every commit above the review base that changed it is viewed in the Branch
   view's comparison with the base, and unticking it in one of those commits unticks it there.
   Marking a commit reviewed or not does the same for its files.
+- Worktrees: a Repositories view lists the workspace's repositories and their worktrees (linked
+  by an absolute or a relative path); click one to show it in the three views. The one selected
+  in the Source Control view is followed. A branch's review is shared by a repository's worktrees.
+
 
 ## 0.1.2
 

@@ -41,6 +41,12 @@
 		"views": {
 			"betterdiff": [
 				{
+					"id": "betterdiff.repositories",
+					"name": "Repositories",
+					"icon": "media/betterdiff.svg",
+					"when": "betterdiff.multipleRepositories"
+				},
+				{
 					"id": "betterdiff.branch",
 					"name": "Branch",
 					"icon": "media/betterdiff.svg"
@@ -92,7 +98,7 @@
 			},
 			{
 				"command": "betterdiff.selectRepository",
-				"title": "Select Repository…",
+				"title": "Select Repository or Worktree…",
 				"category": "Better Diff",
 				"icon": "$(repo)"
 			},
@@ -229,6 +235,32 @@
 				"title": "Show What Changed Since Reviewed",
 				"category": "Better Diff",
 				"icon": "$(diff)"
+			},
+			{
+				"command": "betterdiff.worktree.open",
+				"title": "Open Worktree in Current Window",
+				"category": "Better Diff"
+			},
+			{
+				"command": "betterdiff.worktree.openInNewWindow",
+				"title": "Open Worktree in New Window",
+				"category": "Better Diff",
+				"icon": "$(folder-opened)"
+			},
+			{
+				"command": "betterdiff.worktree.copyBranchName",
+				"title": "Copy Branch Name",
+				"category": "Better Diff"
+			},
+			{
+				"command": "betterdiff.worktree.copyCommitHash",
+				"title": "Copy Commit Hash",
+				"category": "Better Diff"
+			},
+			{
+				"command": "betterdiff.worktree.copyPath",
+				"title": "Copy Path",
+				"category": "Better Diff"
 			}
 		],
 		"menus": {
@@ -308,6 +340,26 @@
 				{
 					"command": "betterdiff.review.showAmended",
 					"when": "false"
+				},
+				{
+					"command": "betterdiff.worktree.open",
+					"when": "false"
+				},
+				{
+					"command": "betterdiff.worktree.openInNewWindow",
+					"when": "false"
+				},
+				{
+					"command": "betterdiff.worktree.copyBranchName",
+					"when": "false"
+				},
+				{
+					"command": "betterdiff.worktree.copyCommitHash",
+					"when": "false"
+				},
+				{
+					"command": "betterdiff.worktree.copyPath",
+					"when": "false"
 				}
 			],
 			"view/title": [
@@ -344,7 +396,7 @@
 				{
 					"command": "betterdiff.selectRepository",
 					"when": "view == betterdiff.branch && betterdiff.multipleRepositories",
-					"group": "1_repo"
+					"group": "navigation@3"
 				},
 				{
 					"command": "betterdiff.toggleMoves",
@@ -417,6 +469,36 @@
 					"command": "betterdiff.review.resetBase",
 					"when": "view == betterdiff.branch && viewItem == betterdiff.comparison.reviewBase",
 					"group": "1_review@1"
+				},
+				{
+					"command": "betterdiff.worktree.openInNewWindow",
+					"when": "view == betterdiff.repositories && viewItem == betterdiff.root.worktree",
+					"group": "inline"
+				},
+				{
+					"command": "betterdiff.worktree.open",
+					"when": "view == betterdiff.repositories && viewItem == betterdiff.root.worktree",
+					"group": "1_open@1"
+				},
+				{
+					"command": "betterdiff.worktree.openInNewWindow",
+					"when": "view == betterdiff.repositories && viewItem == betterdiff.root.worktree",
+					"group": "1_open@2"
+				},
+				{
+					"command": "betterdiff.worktree.copyBranchName",
+					"when": "view == betterdiff.repositories && viewItem =~ /^betterdiff\\.root\\./",
+					"group": "3_copy@1"
+				},
+				{
+					"command": "betterdiff.worktree.copyCommitHash",
+					"when": "view == betterdiff.repositories && viewItem =~ /^betterdiff\\.root\\./",
+					"group": "3_copy@2"
+				},
+				{
+					"command": "betterdiff.worktree.copyPath",
+					"when": "view == betterdiff.repositories && viewItem =~ /^betterdiff\\.root\\./",
+					"group": "3_copy@3"
 				}
 			],
 			"webview/context": [
@@ -581,6 +663,11 @@
 					"default": "",
 					"scope": "resource",
 					"markdownDescription": "The branch the current branch is compared with at their merge base, e.g. `origin/master`. Empty: the remote's default branch, then `origin/master`, `origin/main`, `master`, `main`."
+				},
+				"betterdiff.followSourceControl": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "Show the repository or worktree that is selected alone in the Source Control view. Worktrees are listed there with `#git.detectWorktrees#` on. Selecting one in Better Diff does not select it in the Source Control view: VS Code has no way for an extension to do that."
 				},
 				"betterdiff.includeWorkingTree": {
 					"type": "boolean",
