@@ -12,6 +12,11 @@ export interface Git {
 	/** The repository root the commands run in. */
 	readonly cwd: string;
 	/**
+	 * A repeated command is answered from memory (see `memoized`): asking for more than is needed
+	 * once is cheaper than asking for each thing as it is needed.
+	 */
+	readonly remembers?: boolean;
+	/**
 	 * stdout of `git <args>`; rejects when git exits with an error. Exit codes in `okExit` are not
 	 * errors (`merge-tree` exits with 1 to say there were conflicts).
 	 */
@@ -47,6 +52,7 @@ export function memoized(git: Git): Git {
 	const cache = new Map<string, Promise<string>>();
 	return {
 		cwd: git.cwd,
+		remembers: true,
 		run: (args, okExit, options) => {
 			if (options) {
 				// a command that is given something writes something: never from memory

@@ -1,5 +1,14 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- Refreshing the views starts git far fewer times: the refs are listed once, the stack is worked
+  out from one listing of the commits above the base branch, and a comparison's files and line
+  counts come from one command.
+
 ## 0.1.4
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a

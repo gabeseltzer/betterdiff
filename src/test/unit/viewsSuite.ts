@@ -35,6 +35,20 @@ export function viewsSuite(part: number): void {
 			return seen;
 		};
 
+		test(1)('a refresh of the three views asks git a handful of things, not one per ref', async () => {
+			const plain = gitRunner(repo.dir);
+			const runs: string[] = [];
+			const git = memoized({ cwd: plain.cwd, run: (args, ok, options) => (runs.push(args.filter((arg) => !arg.startsWith('-') && !arg.includes('=')).slice(0, 1).join()), plain.run(args, ok, options)) });
+			const ctx = { ...context(TREE), git };
+			await branchRoots(ctx);
+			await stackRoots(ctx);
+			await commitGraph(ctx);
+			// the refs, the commits above the trunk and the graph are one command each
+			const times = (command: string) => runs.filter((r) => r === command).length;
+			assert.deepEqual([times('for-each-ref'), times('rev-list'), times('log'), times('rev-parse'), times('symbolic-ref')], [1, 1, 1, 0, 0], runs.join(' '));
+			assert.ok(runs.length <= 12, `${runs.length}: ${runs.join(' ')}`);
+		});
+
 		test(1)('Branch: against the merge base, and against the upstream', async () => {
 			const roots = await branchRoots(context(TREE));
 			assert.deepEqual(roots.map(label), ['feature-3 ↔ origin/master', 'feature-3 is not on the remote']);

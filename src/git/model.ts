@@ -42,15 +42,94 @@ export interface Comparison {
 
 export const short = (sha: string) => sha.slice(0, 7);
 
+interface Ref {
+	sha: string;
+	/** the ref it points to, for a symbolic one (`refs/remotes/origin/HEAD`) */
+	symref?: string;
+	/** a branch's configured upstream, as a full ref name */
+	upstream?: string;
+}
+
+/** Every ref of a repository, and the branch checked out where git runs. */
+interface Refs {
+	byName: Map<string, Ref>;
+	/** the checked-out branch; undefined when detached (or nothing is committed yet) */
+	head?: string;
+}
+
+// Starting git is what takes the time (most of all on Windows), and a refresh of the views asks
+// about a dozen refs one after the other: with a git that remembers, all of them are listed
+// once, and the questions below are answered from the list.
+const snapshots = new WeakMap<Git, Promise<Refs | undefined>>();
+
+function refsOf(git: Git): Promise<Refs | undefined> {
+	if (!git.remembers) {
+		return Promise.resolve(undefined);
+	}
+	let refs = snapshots.get(git);
+	if (!refs) {
+		refs = tryRun(git, ['for-each-ref', '--format=%(refname)%09%(objectname)%09%(symref)%09%(upstream)%09%(HEAD)']).then((out) => {
+			if (out === undefined) {
+				return undefined;
+			}
+			const all: Refs = { byName: new Map() };
+			for (const line of out.split('\n')) {
+				const [name, sha, symref, upstream, head] = line.split('\t');
+				if (name && sha) {
+					all.byName.set(name, { sha, symref: symref || undefined, upstream: upstream || undefined });
+					if (head === '*' && name.startsWith('refs/heads/')) {
+						all.head = name.slice('refs/heads/'.length);
+					}
+				}
+			}
+			return all;
+		});
+		snapshots.set(git, refs);
+	}
+	return refs;
+}
+
+/**
+ * What the list of refs says `rev` is: a commit, `false` for a name no ref has, or undefined
+ * when it takes git to say (a commit id, an expression like `a~2`, a tag, HEAD when detached).
+ * A short name is looked for where git looks, in git's order.
+ */
+function known(refs: Refs, rev: string): string | false | undefined {
+	if (rev === 'HEAD') {
+		return refs.head ? refs.byName.get(`refs/heads/${refs.head}`)?.sha : undefined;
+	}
+	// not a plain name, or one that could be a commit id or a file of the git directory (FETCH_HEAD)
+	if (!/^[\w./-]+$/.test(rev) || /^[0-9a-f]{4,}$/.test(rev) || !/[a-z]/.test(rev) || rev.includes('..')) {
+		return undefined;
+	}
+	const names = rev.startsWith('refs/') ? [rev] : [`refs/${rev}`, `refs/tags/${rev}`, `refs/heads/${rev}`, `refs/remotes/${rev}`, `refs/remotes/${rev}/HEAD`];
+	for (const name of names) {
+		const ref = refs.byName.get(name);
+		if (ref) {
+			// a tag may be of something that is no commit, and anything else may be under refs/
+			return name.startsWith('refs/heads/') || name.startsWith('refs/remotes/') ? ref.sha : undefined;
+		}
+	}
+	return false;
+}
+
 /** The commit a revision names, or undefined. */
 export async function resolve(git: Git, rev: string): Promise<string | undefined> {
+	const refs = await refsOf(git);
+	const listed = refs && known(refs, rev);
+	if (listed !== undefined) {
+		return listed || undefined;
+	}
 	return (await tryRun(git, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]))?.trim() || undefined;
 }
 
 /** The checked-out branch; undefined on a detached HEAD. */
 export async function currentBranch(git: Git): Promise<string | undefined> {
-	return (await tryRun(git, ['symbolic-ref', '--short', '--quiet', 'HEAD']))?.trim() || undefined;
+	// the list has no branch for a detached HEAD, nor for a branch nothing is committed on yet
+	return (await refsOf(git))?.head ?? ((await tryRun(git, ['symbolic-ref', '--short', '--quiet', 'HEAD']))?.trim() || undefined);
 }
+
+const shortRef = (name: string) => name.replace(/^refs\/(heads|remotes)\//, '');
 
 /**
  * The branch to compare with: `configured` if it names a commit, else the remote's default
@@ -61,7 +140,9 @@ export async function baseBranch(git: Git, configured?: string): Promise<string 
 	if (configured?.trim()) {
 		candidates.push(configured.trim());
 	}
-	const originHead = (await tryRun(git, ['symbolic-ref', '--short', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
+	const refs = await refsOf(git);
+	const symref = refs?.byName.get('refs/remotes/origin/HEAD')?.symref;
+	const originHead = refs ? symref && shortRef(symref) : (await tryRun(git, ['symbolic-ref', '--short', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
 	if (originHead) {
 		candidates.push(originHead);
 	}
@@ -83,7 +164,9 @@ export async function mergeBase(git: Git, a: string, b: string): Promise<string 
  * same name on origin.
  */
 export async function upstreamOf(git: Git, branch: string): Promise<string | undefined> {
-	const configured = (await tryRun(git, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${branch}@{upstream}`]))?.trim();
+	const refs = await refsOf(git);
+	const tracked = refs?.byName.get(`refs/heads/${branch}`)?.upstream;
+	const configured = refs ? tracked && shortRef(tracked) : (await tryRun(git, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${branch}@{upstream}`]))?.trim();
 	if (configured && await resolve(git, configured)) {
 		return configured;
 	}
@@ -163,13 +246,24 @@ export async function changedNames(git: Git, base: string, head: string): Promis
 /** The files that differ between the two sides of a comparison, by path. */
 export async function changedFiles(git: Git, base: string, head: string): Promise<FileChange[]> {
 	const range = head === WORKING_TREE ? [base] : [base, head];
-	const [names, nums, untracked] = await Promise.all([
-		git.run([...DIFF, '--name-status', ...range, '--']),
-		git.run([...DIFF, '--numstat', ...range, '--']),
+	// one command for the names and the line counts: the raw entries (`:100644 100644 1a2b 3c4d M`,
+	// then the path, or the two of a rename) come first, then the numstat
+	const [both, untracked] = await Promise.all([
+		git.run([...DIFF, '--raw', '--numstat', ...range, '--']),
 		head === WORKING_TREE ? git.run(['-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard', '-z']) : '',
 	]);
-	const stats = parseNumstat(nums);
-	const changes: FileChange[] = parseNameStatus(names).map((c) => ({ ...c, ...stats.get(c.path) }));
+	const tokens = both.split('\0');
+	const changes: FileChange[] = [];
+	let at = 0;
+	while (tokens[at]?.startsWith(':')) {
+		const status = tokens[at].slice(tokens[at].lastIndexOf(' ') + 1)[0] as Status;
+		changes.push(status === 'R' || status === 'C' ? { status, oldPath: tokens[at + 1], path: tokens[at + 2] } : { status, path: tokens[at + 1] });
+		at += status === 'R' || status === 'C' ? 3 : 2;
+	}
+	const stats = parseNumstat(tokens.slice(at).join('\0'));
+	for (const change of changes) {
+		Object.assign(change, stats.get(change.path));
+	}
 	for (const path of untracked.split('\0').filter(Boolean)) {
 		changes.push({ status: '?', path });
 	}
@@ -276,6 +370,10 @@ export interface Branch {
 
 /** Local branches, filtered by `for-each-ref` options such as `--merged <rev>`. */
 export async function localBranches(git: Git, ...filters: string[]): Promise<Branch[]> {
+	const refs = filters.length === 0 ? await refsOf(git) : undefined;
+	if (refs) {
+		return [...refs.byName].filter(([name]) => name.startsWith('refs/heads/')).map(([name, ref]) => ({ name: name.slice('refs/heads/'.length), sha: ref.sha }));
+	}
 	const out = await tryRun(git, ['for-each-ref', '--format=%(refname:short)%09%(objectname)', ...filters, 'refs/heads']) ?? '';
 	return out.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
 		const [name, sha] = l.split('\t');
@@ -308,12 +406,81 @@ export async function branchRef(git: Git, name: string): Promise<string | undefi
  * `trunkRef` count, and only those below `current` or above it. Branches at the same commit as
  * another are left out (there is nothing between them to show).
  */
-export async function localStackParents(git: Git, current: string, trunkRef: string, trunkName: string): Promise<Map<string, string>> {
+export async function localStackParents(git: Git, current: string, trunkRef: string, trunkName: string, limit = 20000): Promise<Map<string, string>> {
 	const parents = new Map<string, string>();
 	const head = await resolve(git, `refs/heads/${current}`);
 	if (!head) {
 		return parents;
 	}
+	// Every commit a local branch has and the trunk doesn't, with its parents, in one command:
+	// which branch contains which is then worked out here. Unless there are a great many of them
+	// (old branches that never merged), or the current branch is itself in the trunk: then git
+	// is asked branch by branch, as below.
+	const listed = (await tryRun(git, ['rev-list', '--parents', `--max-count=${limit}`, '--branches', '--not', trunkRef]))?.split('\n').filter(Boolean);
+	if (!listed || listed.length >= limit || !listed.some((line) => line.startsWith(head))) {
+		return stackParentsAsked(git, current, head, trunkRef, trunkName);
+	}
+	const graph = new Map(listed.map((line) => {
+		const [sha, ...of] = line.split(' ');
+		return [sha, of] as const;
+	}));
+	// a commit and all it has that the trunk doesn't
+	const reached = new Map<string, Set<string>>();
+	const reach = (tip: string) => {
+		let set = reached.get(tip);
+		if (!set) {
+			set = new Set();
+			for (const todo = [tip]; todo.length;) {
+				const sha = todo.pop()!;
+				if (graph.has(sha) && !set.has(sha)) {
+					set.add(sha);
+					todo.push(...graph.get(sha)!);
+				}
+			}
+			reached.set(tip, set);
+		}
+		return set;
+	};
+	const unmerged = (await localBranches(git)).filter((b) => graph.has(b.sha));
+	const mergedInto = (tip: string) => unmerged.filter((b) => reach(tip).has(b.sha));
+	// the nearest of `candidates` below `b`: the one with the most commits of its own
+	const nearest = (b: Branch, candidates: Branch[]) => {
+		let best: Branch | undefined;
+		for (const c of candidates) {
+			if (c.name !== b.name && c.sha !== b.sha && (!best || reach(c.sha).size > reach(best.sha).size)) {
+				best = c;
+			}
+		}
+		return best;
+	};
+
+	const me: Branch = { name: current, sha: head };
+	const below = mergedInto(head).filter((b) => b.sha !== head);
+	// the chain down from the current branch
+	for (let b: Branch | undefined = me; b;) {
+		const within: Branch[] = b === me ? below : mergedInto(b.sha).filter((x) => below.some((y) => y.name === x.name));
+		const parent: Branch | undefined = nearest(b, within);
+		parents.set(b.name, parent?.name ?? trunkName);
+		b = parent;
+	}
+	// everything stacked on top of it
+	const above = unmerged.filter((b) => b.sha !== head && reach(b.sha).has(head));
+	const seenSha = new Set<string>();
+	for (const b of above) {
+		if (seenSha.has(b.sha)) {
+			continue; // a second name for the same commit
+		}
+		seenSha.add(b.sha);
+		const within = mergedInto(b.sha).filter((x) => x.name === current || above.some((y) => y.name === x.name));
+		const parent = nearest(b, within.map((x) => (x.name === current ? me : x)));
+		parents.set(b.name, parent?.name ?? current);
+	}
+	return parents;
+}
+
+// The same, asking git which branches each one contains.
+async function stackParentsAsked(git: Git, current: string, head: string, trunkRef: string, trunkName: string): Promise<Map<string, string>> {
+	const parents = new Map<string, string>();
 	const unmerged = ['--no-merged', trunkRef];
 	const depth = new Map<string, number>();
 	const depthOf = async (b: Branch) => {

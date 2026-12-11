@@ -126,6 +126,48 @@ suite('git: a stacked repository', function () {
 		assert.deepEqual(await at('feature-3'), { 'feature-3': 'feature-2', 'feature-2': 'feature-1', 'feature-1': 'master' });
 		assert.deepEqual(await at('feature-1'), { 'feature-1': 'master', 'feature-2': 'feature-1', 'feature-3': 'feature-2' });
 		assert.deepEqual(await at('feature-2'), { 'feature-2': 'feature-1', 'feature-1': 'master', 'feature-3': 'feature-2' });
+		// asking git branch by branch, as it does when there are too many commits to list, says the same
+		for (const branch of ['feature-1', 'feature-2', 'feature-3']) {
+			assert.deepEqual(Object.fromEntries(await localStackParents(gitRunner(repo.dir), branch, 'origin/master', 'master', 1)), await at(branch), branch);
+		}
+	});
+
+	test('a git that remembers lists the refs once, and says of each what git says', async () => {
+		const plain = gitRunner(repo.dir);
+		const runs: string[] = [];
+		const listing = () => memoized({ cwd: plain.cwd, run: (args, ok, options) => (runs.push(args[0]), plain.run(args, ok, options)) });
+		let git = listing();
+		for (const rev of ['HEAD', 'feature-2', 'origin/master', 'refs/heads/feature-1', 'refs/remotes/origin/feature-1', 'origin/main', 'missing', 'refs/heads/missing', 'origin']) {
+			assert.equal(await resolve(git, rev), await resolve(plain, rev), rev);
+		}
+		assert.equal(await currentBranch(git), 'feature-3');
+		assert.equal(await baseBranch(git), await baseBranch(plain));
+		assert.equal(await upstreamOf(git, 'feature-1'), 'origin/feature-1');
+		assert.equal(await upstreamOf(git, 'feature-3'), undefined);
+		assert.equal(await branchRef(git, 'feature-2'), 'feature-2');
+		assert.deepEqual(Object.fromEntries(await localStackParents(git, 'feature-3', 'origin/master', 'master')), { 'feature-3': 'feature-2', 'feature-2': 'feature-1', 'feature-1': 'master' });
+		assert.deepEqual(runs, ['for-each-ref', 'rev-list'], 'the refs, and the commits above the trunk');
+
+		// what only git can say, it is asked: a commit id, an expression, a tag named like a branch
+		const master = repo.git('rev-parse', 'master');
+		repo.git('tag', 'feature-2', 'master');
+		try {
+			git = listing();
+			assert.equal(await resolve(git, 'feature-2'), master);
+			assert.equal(await resolve(git, 'feature-3~1'), repo.git('rev-parse', 'refs/heads/feature-2'));
+			assert.equal(await resolve(git, master), master);
+		} finally {
+			repo.git('tag', '-d', 'feature-2');
+		}
+		// a detached HEAD is no branch
+		repo.git('checkout', '-q', '--detach');
+		try {
+			git = listing();
+			assert.equal(await currentBranch(git), undefined);
+			assert.equal(await resolve(git, 'HEAD'), repo.git('rev-parse', 'HEAD'));
+		} finally {
+			repo.git('checkout', '-q', 'feature-3');
+		}
 	});
 });
 
