@@ -261,6 +261,12 @@
 				"command": "betterdiff.worktree.copyPath",
 				"title": "Copy Path",
 				"category": "Better Diff"
+			},
+			{
+				"command": "betterdiff.save",
+				"title": "Save Edit of a Commit's File…",
+				"category": "Better Diff",
+				"icon": "$(save)"
 			}
 		],
 		"menus": {
@@ -360,6 +366,10 @@
 				{
 					"command": "betterdiff.worktree.copyPath",
 					"when": "false"
+				},
+				{
+					"command": "betterdiff.save",
+					"when": "betterdiff.diffActive && resourceScheme == betterdiff"
 				}
 			],
 			"view/title": [
@@ -621,6 +631,12 @@
 				"command": "betterdiff.review.reviewAndSetBase",
 				"key": "alt+shift+r",
 				"when": "betterdiff.diffActive"
+			},
+			{
+				"command": "betterdiff.save",
+				"key": "ctrl+s",
+				"mac": "cmd+s",
+				"when": "betterdiff.diffActive && resourceScheme == betterdiff"
 			}
 		],
 		"colors": [
@@ -767,6 +783,28 @@
 					"type": "boolean",
 					"default": true,
 					"markdownDescription": "In a comparison's diff, dim the lines that commits marked reviewed wrote (on the right) or deleted (on the left), so what is left to look at stands out."
+				},
+				"betterdiff.edit.enabled": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "The right side of a diff of commits (a file as it is at a commit) can be edited. Saving it asks where the edit goes: see `#betterdiff.edit.saveTo#`. The left side is always read-only."
+				},
+				"betterdiff.edit.saveTo": {
+					"type": "string",
+					"enum": [
+						"ask",
+						"workingTree",
+						"fixup",
+						"amend"
+					],
+					"enumDescriptions": [
+						"Ask on each save.",
+						"The file on disk: the edit is merged with what changed there since the commit. A conflict opens in the merge editor.",
+						"A `fixup!` commit right above the commit that is open, with the commits after it replayed on top.",
+						"The commit that is open itself, with the commits after it replayed on top."
+					],
+					"default": "ask",
+					"markdownDescription": "Where a save of an edited file of a commit goes. Committing takes a commit in the history of what is checked out, with no merge after it; nothing changes when a later commit or an uncommitted change conflicts with the edit. With auto save on, pick one: auto save doesn't ask."
 				}
 			}
 		}

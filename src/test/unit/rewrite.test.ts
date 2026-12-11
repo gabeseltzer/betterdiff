@@ -1,0 +1,136 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { gitRunner } from '../../git/exec';
+import { EditError, commitTarget, mergeIntoWorkingTree, rewriteCommit } from '../../git/rewrite';
+import { TestRepo, lines } from '../repo';
+
+suite('saving an edit of a commit\'s file', function () {
+	this.timeout(60000);
+	let repo: TestRepo;
+	let git: ReturnType<typeof gitRunner>;
+	let first: string;
+	let second: string;
+	let third: string;
+	const subjects = () => repo.git('log', '--format=%s', '--reverse').split('\n');
+	const read = (file: string) => fs.readFileSync(path.join(repo.dir, file), 'utf8');
+
+	setup(() => {
+		repo = new TestRepo();
+		repo.git('config', 'core.autocrlf', 'false');
+		repo.git('config', 'commit.gpgsign', 'false');
+		repo.git('config', 'user.name', 'me');
+		repo.git('config', 'user.email', 'me@me');
+		git = gitRunner(repo.dir);
+		repo.commit('base', { 'f.ts': lines('one', 'two', 'three', 'four', 'five', 'six', 'seven'), 'g.ts': lines('g') });
+		first = repo.commit('first', { 'f.ts': lines('one', 'two, first', 'three', 'four', 'five', 'six', 'seven') });
+		second = repo.commit('second', { 'g.ts': lines('g', 'second') });
+		third = repo.commit('third', { 'f.ts': lines('one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven') });
+	});
+	teardown(() => repo.dispose());
+
+	test('amending an old commit rewrites it and replays the later ones, the working tree following', async () => {
+		const edited = lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven');
+		const done = await rewriteCommit(git, first, 'f.ts', edited, 'amend');
+		assert.ok(done);
+		assert.equal(done.replayed, 2);
+		assert.deepEqual(subjects(), ['base', 'first', 'second', 'third']);
+		assert.equal(repo.git('rev-parse', 'HEAD'), done.head);
+		assert.equal(repo.git('rev-parse', 'HEAD~2'), done.commit);
+		assert.equal(repo.git('symbolic-ref', '--short', 'HEAD'), 'master');
+		assert.equal(repo.git('show', `${done.commit}:f.ts`) + '\n', edited);
+		// the author stays, and what is on disk is the new tip
+		assert.equal(repo.git('log', '-1', '--format=%an', done.commit), 't');
+		assert.equal(read('f.ts'), lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven'));
+		assert.equal(repo.git('status', '--porcelain'), '');
+		// the later commits change what they changed
+		assert.equal(repo.git('diff', '--stat', `${third}~1`, third), repo.git('diff', '--stat', 'HEAD~1', 'HEAD'));
+	});
+
+	test('a fixup commit goes right above the commit, under the later ones', async () => {
+		const done = await rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'fixup');
+		assert.ok(done);
+		assert.deepEqual(subjects(), ['base', 'first', 'fixup! first', 'second', 'third']);
+		assert.equal(repo.git('rev-parse', 'HEAD~3'), first);
+		assert.equal(repo.git('rev-parse', 'HEAD~2'), done.commit);
+		assert.equal(repo.git('log', '-1', '--format=%an', done.commit), 'me');
+		assert.equal(repo.git('diff', '--stat', first, done.commit).includes('1 insertion(+)'), true);
+		assert.equal(repo.git('status', '--porcelain'), '');
+		// a fixup of the fixup is a fixup of the same commit
+		const again = await rewriteCommit(git, done.commit, 'f.ts', lines('nil', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'fixup');
+		assert.ok(again);
+		assert.deepEqual(subjects(), ['base', 'first', 'fixup! first', 'fixup! first', 'second', 'third']);
+	});
+
+	test('the commit checked out is amended in place; an edit that changes nothing does nothing', async () => {
+		const target = await commitTarget(git, third);
+		assert.ok(typeof target !== 'string');
+		assert.deepEqual({ subject: target.subject, later: target.later }, { subject: 'third', later: 0 });
+		assert.equal(await rewriteCommit(git, third, 'f.ts', read('f.ts'), 'amend'), undefined);
+		assert.equal(repo.git('rev-parse', 'HEAD'), third);
+		const done = await rewriteCommit(git, third, 'f.ts', read('f.ts') + 'eight\n', 'amend');
+		assert.equal(done?.replayed, 0);
+		assert.equal(repo.git('rev-parse', 'HEAD~1'), second);
+		assert.ok(read('f.ts').endsWith('eight\n'));
+	});
+
+	test('an edit a later commit conflicts with, or uncommitted changes are in the way of, changes nothing', async () => {
+		await assert.rejects(rewriteCommit(git, first, 'f.ts', lines('one', 'two, first', 'three', 'four', 'five', 'six, edited', 'seven'), 'amend'), (e: unknown) => e instanceof EditError && /conflicts with a later commit, \w+ third, in f\.ts/.test(e.message));
+		assert.equal(repo.git('rev-parse', 'HEAD'), third);
+		assert.equal(repo.git('status', '--porcelain'), '');
+
+		repo.write({ 'f.ts': read('f.ts') + 'uncommitted\n', 'g.ts': lines('g', 'second', 'staged') });
+		repo.git('add', 'g.ts');
+		await assert.rejects(rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'fixup'), (e: unknown) => e instanceof EditError && /uncommitted changes/.test(e.message));
+		assert.equal(repo.git('rev-parse', 'HEAD'), third);
+		assert.ok(read('f.ts').endsWith('uncommitted\n'));
+		// changes to other files, staged or not, are not in the way
+		repo.write({ 'f.ts': lines('one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven') });
+		assert.ok(await rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'fixup'));
+		assert.equal(repo.git('status', '--porcelain'), 'M  g.ts');
+	});
+
+	test('a commit of another branch, or one under a merge, can\'t be committed to', async () => {
+		repo.git('checkout', '-q', '-b', 'side', first);
+		const side = repo.commit('side', { 'side.ts': lines('side') });
+		repo.git('checkout', '-q', 'master');
+		assert.match(await commitTarget(git, side) as string, /not in the history/);
+		repo.git('merge', '-q', '--no-ff', '-m', 'merge', 'side');
+		assert.match(await commitTarget(git, second) as string, /merge commits after/);
+		assert.equal(typeof await commitTarget(git, 'HEAD'), 'object');
+	});
+
+	test('rebase.updateRefs moves the branches that pointed into the rewritten commits', async () => {
+		repo.git('branch', 'lower', second);
+		repo.git('branch', 'at-first', first);
+		assert.deepEqual((await rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'amend'))?.branches, []);
+		assert.equal(repo.git('rev-parse', 'lower'), second);
+		repo.git('reset', '-q', '--hard', third);
+		repo.git('config', 'rebase.updateRefs', 'true');
+		const done = await rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'fixup');
+		assert.deepEqual(done?.branches.sort(), ['at-first', 'lower']);
+		assert.equal(repo.git('rev-parse', 'lower'), repo.git('rev-parse', 'HEAD~1'));
+		// the fixup belongs to the branch its commit is the tip of
+		assert.equal(repo.git('rev-parse', 'at-first'), done?.commit);
+	});
+
+	test('to the working tree, the edit is merged with what changed on disk since the commit', async () => {
+		repo.write({ 'f.ts': read('f.ts') + 'uncommitted\n' });
+		const merged = await mergeIntoWorkingTree(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'));
+		assert.equal(merged.conflicts, 0);
+		assert.equal(merged.text, lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven', 'uncommitted'));
+		assert.ok(read('f.ts').startsWith('one\n'), 'nothing is written');
+
+		const conflicting = await mergeIntoWorkingTree(git, first, 'f.ts', lines('one', 'two, first', 'three', 'four', 'five', 'six, edited', 'seven'));
+		assert.equal(conflicting.conflicts, 1);
+		assert.match(conflicting.text, /<<<<<<< working tree\nsix, third\n=======\nsix, edited\n>>>>>>> your edit\n/);
+		await assert.rejects(mergeIntoWorkingTree(git, first, 'gone.ts', 'x'), EditError);
+	});
+
+	test('a file checked out with CRLF line endings keeps them', async () => {
+		repo.write({ 'f.ts': read('f.ts').replace(/\n/g, '\r\n') + 'uncommitted\r\n' });
+		const merged = await mergeIntoWorkingTree(git, third, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven'));
+		assert.equal(merged.conflicts, 0);
+		assert.equal(merged.text, ['zero', 'one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven', 'uncommitted', ''].join('\r\n'));
+	});
+});

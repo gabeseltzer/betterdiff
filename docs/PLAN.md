@@ -21,6 +21,9 @@ src/git/model.ts       branches, merge bases, changed files, commits, stack pare
 src/git/hunks.ts       `git diff --unified=0` parsed into deleted / added runs
 src/git/github.ts      open pull requests from `gh pr list`
 src/git/worktrees.ts   a repository's worktrees from `git worktree list`
+src/git/rewrite.ts     an edit of a commit's file: amend / fixup with the later commits replayed
+                       (plumbing only, all or nothing), or merged into the file on disk
+src/edit.ts            what a save of the right side of a diff of commits does, and asks
 src/stack.ts           orders a stack from parent links (pull requests win over history)
 src/fileTree.ts        changed files as a compacted folder tree
 src/moves/detect.ts    move detection (from context-menu-editor, plus per-line matches)
@@ -35,7 +38,7 @@ src/views/nodes.ts     tree nodes, lazy children, Next/Previous File and Commit 
 src/views/roots.ts     the top level of each view (also no vscode)
 src/views/provider.ts  TreeDataProvider, status badges
 src/views/repositories.ts  the Repositories view: repositories and worktrees to pick from
-src/content.ts         the read-only `betterdiff:` file system: a file at a commit, an empty side, a moved block
+src/content.ts         the `betterdiff:` file system: a file at a commit (writable on the right of a diff), an empty side, a moved block
 src/diffOpener.ts      opens diffs; knows which of ours is in front; go to / compare a move
 src/moves/decorator.ts editor decorations for moved code
 src/review/decorator.ts  dims the lines reviewed commits wrote

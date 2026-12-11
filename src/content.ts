@@ -1,5 +1,6 @@
-// Read-only documents for the sides of a diff: a file at a commit, an empty file, or a block of
-// moved code. A file system rather than a TextDocumentContentProvider: the editor shows its
+// Documents for the sides of a diff: a file at a commit, an empty file, or a block of moved
+// code. Read-only, but for the right side of a diff of commits, where a save is handed to
+// whoever commits it. A file system rather than a TextDocumentContentProvider: the editor shows its
 // breadcrumbs only for a scheme with a file system, and a breadcrumb's folder lists what is in it
 // at the same commit.
 import * as vscode from 'vscode';
@@ -17,6 +18,17 @@ interface Query {
 	vs?: string;
 	/** a block of moved code, by its key in `blocks` */
 	block?: string;
+	/** it can be edited: a save goes to `ContentProvider.save` */
+	edit?: 1;
+}
+
+/** A file at a commit that was edited and saved. */
+export interface SavedEdit {
+	root: string;
+	rev: string;
+	/** relative to the root */
+	path: string;
+	text: string;
 }
 
 const query = (uri: vscode.Uri): Query => {
@@ -49,13 +61,26 @@ export function emptyUri(root: string, path: string, vs: string): vscode.Uri {
 	return revUri(root, '', path, vs);
 }
 
+/** `path` as it is at the commit `rev`, to edit: the right side of a diff of commits. */
+export function editableUri(root: string, rev: string, path: string, vs: string): vscode.Uri {
+	return makeUri(path, { root, rev, vs, edit: 1 });
+}
+
+export const isEditable = (uri: vscode.Uri) => uri.scheme === SCHEME && query(uri).edit === 1;
+
 const file = (size: number): vscode.FileStat => ({ type: vscode.FileType.File, ctime: 0, mtime: 0, size, permissions: vscode.FilePermission.Readonly });
 const folder: vscode.FileStat = { type: vscode.FileType.Directory, ctime: 0, mtime: 0, size: 0, permissions: vscode.FilePermission.Readonly };
 const encoder = new TextEncoder();
+// a byte order mark stays in the text, as it does in what git prints
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 // Whatever a URI names never changes (revisions are commit and tree ids, a block's key is new
-// each time), so a fixed mtime is right and onDidChangeFile never fires.
+// each time), so a fixed mtime is right. Only a document that was edited and saved is read
+// again: it shows what the commit has, which is not what was typed (see `reload`).
 export class ContentProvider implements vscode.FileSystemProvider {
+	/** What a save of an editable document does with it; it rejects to fail the save. */
+	save: ((uri: vscode.Uri, edit: SavedEdit) => Promise<void>) | undefined;
+	private readonly reloaded = new Map<string, number>();
 	private readonly blocks = new Map<string, { path: string; text: string }>();
 	private nextBlock = 0;
 	private readonly changed = new vscode.EventEmitter<vscode.FileChangeEvent[]>();
@@ -88,7 +113,16 @@ export class ContentProvider implements vscode.FileSystemProvider {
 		}
 		// a path that isn't there reads as empty, as fileAt does
 		const entry = await entryAt(this.gitFor(q.root), q.rev, uri.path.slice(1));
-		return entry?.type === 'tree' ? folder : file(entry?.size ?? 0);
+		if (entry?.type === 'tree') {
+			return folder;
+		}
+		return q.edit ? { type: vscode.FileType.File, ctime: 0, mtime: this.reloaded.get(uri.toString()) ?? 0, size: entry?.size ?? 0 } : file(entry?.size ?? 0);
+	}
+
+	/** Has the editor read `uri` again: after a save, back to what the commit has. */
+	reload(uri: vscode.Uri): void {
+		this.reloaded.set(uri.toString(), (this.reloaded.get(uri.toString()) ?? 0) + 1);
+		this.changed.fire([{ type: vscode.FileChangeType.Changed, uri }]);
 	}
 
 	async readFile(uri: vscode.Uri): Promise<Uint8Array> {
@@ -119,8 +153,12 @@ export class ContentProvider implements vscode.FileSystemProvider {
 		throw vscode.FileSystemError.NoPermissions();
 	}
 
-	writeFile(): never {
-		throw vscode.FileSystemError.NoPermissions();
+	async writeFile(uri: vscode.Uri, content: Uint8Array): Promise<void> {
+		const q = query(uri);
+		if (!q.edit || !q.root || !q.rev || !this.save) {
+			throw vscode.FileSystemError.NoPermissions(uri);
+		}
+		await this.save(uri, { root: q.root, rev: q.rev, path: uri.path.slice(1), text: decoder.decode(content) });
 	}
 
 	delete(): never {

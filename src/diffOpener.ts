@@ -1,7 +1,7 @@
 // Opens a changed file as a side-by-side diff, and knows which of our diffs is in front.
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { type ContentProvider, emptyUri, revUri } from './content';
+import { type ContentProvider, editableUri, emptyUri, revUri } from './content';
 import { WORKING_TREE, short } from './git/model';
 import { type MoveIndex, annotationAt, lineSpan } from './moves/annotate';
 import type { DecoratedSide, MoveDecorator, Side } from './moves/decorator';
@@ -26,6 +26,8 @@ export class DiffOpener implements vscode.Disposable {
 	private readonly changedActive = new vscode.EventEmitter<FileNode | undefined>();
 	/** Another of our diffs came to the front (or none is any more). */
 	readonly onDidChangeActive = this.changedActive.event;
+	/** the right side of a diff of commits can be edited, and saved to a commit */
+	editable = false;
 
 	constructor(
 		private readonly content: ContentProvider,
@@ -56,7 +58,7 @@ export class DiffOpener implements vscode.Disposable {
 			right = onDisk ? vscode.Uri.file(file) : gitUri(file, cmp.head);
 		} else {
 			left = added ? emptyUri(root, basePath, cmp.head) : revUri(root, cmp.base, basePath, cmp.head);
-			right = change.status === 'D' ? emptyUri(root, change.path, cmp.base) : onDisk ? vscode.Uri.file(file) : revUri(root, cmp.head, change.path, cmp.base);
+			right = change.status === 'D' ? emptyUri(root, change.path, cmp.base) : onDisk ? vscode.Uri.file(file) : (this.editable ? editableUri : revUri)(root, cmp.head, change.path, cmp.base);
 		}
 		return { left, right, title: `${path.basename(change.path)} (${cmp.baseLabel} ↔ ${cmp.headLabel})` };
 	}
@@ -129,6 +131,16 @@ export class DiffOpener implements vscode.Disposable {
 		for (const node of this.shown.values()) {
 			this.dimReviewed(node);
 		}
+	}
+
+	/** The file whose diff has `right` as its right side. */
+	shownAs(right: vscode.Uri): FileNode | undefined {
+		for (const [key, node] of this.shown) {
+			if (key.endsWith('\n' + right.toString())) {
+				return node;
+			}
+		}
+		return undefined;
 	}
 
 	/** The file whose diff is in front in the active editor group. */

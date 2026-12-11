@@ -123,19 +123,21 @@ suite('Better Diff in VS Code', () => {
 		await diffNamed('README.md');
 	});
 
-	test('the sides of a commit are a read-only file system, so breadcrumbs show and list each folder at the commit', async () => {
+	test('the sides of a commit are a file system, so breadcrumbs show and list each folder at the commit; only the right side can be written', async () => {
 		const commit = (await api.views.commits.getChildren()).find((n) => label(n) === 'three a')!;
 		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(commit, 'src/deep/nested/three.ts', 'commits'));
-		const { modified } = await diffNamed('three.ts');
+		const { original, modified } = await diffNamed('three.ts');
 		assert.equal(modified.scheme, 'betterdiff');
-		assert.deepEqual(await vscode.workspace.fs.stat(modified), { type: vscode.FileType.File, ctime: 0, mtime: 0, size: 24, permissions: vscode.FilePermission.Readonly });
+		const stat = await vscode.workspace.fs.stat(modified);
+		assert.deepEqual([stat.type, stat.size, stat.permissions], [vscode.FileType.File, 24, undefined]);
+		assert.equal((await vscode.workspace.fs.stat(original)).permissions, vscode.FilePermission.Readonly);
 		assert.equal(new TextDecoder().decode(await vscode.workspace.fs.readFile(modified)), 'export const three = 3;\n');
 		const src = modified.with({ path: '/src' });
 		assert.equal((await vscode.workspace.fs.stat(src)).type, vscode.FileType.Directory);
 		assert.deepEqual((await vscode.workspace.fs.readDirectory(src)).sort(), [
 			['a.ts', vscode.FileType.File], ['b.ts', vscode.FileType.File], ['deep', vscode.FileType.Directory], ['one.ts', vscode.FileType.File],
 		]);
-		await assert.rejects(Promise.resolve(vscode.workspace.fs.writeFile(modified, new Uint8Array())));
+		await assert.rejects(Promise.resolve(vscode.workspace.fs.writeFile(original, new Uint8Array())));
 	});
 
 	test('a language server tells the two sides of a diff apart, so each has its own symbols', async () => {
@@ -278,6 +280,64 @@ suite('Better Diff in VS Code', () => {
 			await api.refresh();
 		}
 		assert.deepEqual(listed(), [[path.basename(root), 'feature-3', false]]);
+	});
+
+	test('the right side of a commit\'s diff is edited and saved: to the working tree, to a fixup commit, into the commit', async () => {
+		const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+		const run = (...args: string[]) => git(root, ...args);
+		const onDisk = (file: string) => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
+		const tip = run('rev-parse', 'HEAD');
+		const subjects = async () => (await api.views.commits.getChildren()).map(label);
+		const saveTo = (to: string | undefined) => vscode.workspace.getConfiguration('betterdiff').update('edit.saveTo', to, vscode.ConfigurationTarget.Global);
+		// a line typed at the top of a commit's file
+		const edit = async (subject: string, file: string, line: string) => {
+			const commit = (await api.views.commits.getChildren()).find((n) => label(n) === subject)!;
+			await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(commit, file, 'commits'));
+			const { modified } = await diffNamed(path.basename(file));
+			const editor = await editorOf(modified);
+			assert.ok(await editor.edit((b) => b.insert(new vscode.Position(0, 0), line + '\n')), 'the right side can be typed in');
+			return editor.document;
+		};
+		try {
+			// to the working tree: merged with what later commits made of the file
+			await saveTo('workingTree');
+			let doc = await edit('one a', 'src/one.ts', '// edited');
+			assert.ok(await doc.save());
+			assert.equal(onDisk('src/one.ts'), lines('// edited', 'export const one = 1;', 'export const uno = 1;'));
+			assert.equal(run('rev-parse', 'HEAD'), tip);
+			// the document is the commit's file again, which has no edit
+			await until('the commit\'s text', () => doc.getText() === lines('export const one = 1;') && !doc.isDirty);
+			run('checkout', '-q', '--', 'src/one.ts');
+
+			// to a fixup commit right above: the diff moves on to it
+			await saveTo('fixup');
+			doc = await edit('one a', 'src/one.ts', '// fixed');
+			assert.ok(await doc.save());
+			await until('the fixup in the list', async () => (await subjects()).join() === 'one a,fixup! one a,one b,one c,two a,three a');
+			const fixup = run('rev-parse', 'HEAD~4');
+			const shown = await until('the fixup\'s diff', () => {
+				const diff = activeDiff();
+				return diff?.modified.query.includes(fixup) ? diff : undefined;
+			});
+			assert.equal((await editorOf(shown.modified)).document.getText(), lines('// fixed', 'export const one = 1;'));
+			assert.equal(onDisk('src/one.ts'), lines('// fixed', 'export const one = 1;', 'export const uno = 1;'));
+
+			// into the commit itself
+			await saveTo('amend');
+			doc = await edit('three a', 'src/deep/nested/three.ts', '// amended');
+			assert.ok(await doc.save());
+			await until('the amended commit', () => run('rev-parse', 'HEAD') !== run('rev-parse', 'HEAD@{1}') && run('show', 'HEAD:src/deep/nested/three.ts').startsWith('// amended'));
+			assert.equal(run('log', '-1', '--format=%s'), 'three a');
+			assert.equal(run('rev-list', '--count', 'origin/master..HEAD'), '6');
+			const head = run('rev-parse', 'HEAD');
+			await until('the amended commit\'s diff', () => activeDiff()?.modified.query.includes(head));
+		} finally {
+			await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+			await saveTo(undefined);
+			run('reset', '-q', '--hard', tip);
+			await api.refresh();
+		}
 	});
 
 	// last: it moves master, and puts everything back

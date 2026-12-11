@@ -1,6 +1,13 @@
 // Running git. No vscode import, so the unit tests use it against throwaway repositories.
 import { execFile } from 'node:child_process';
 
+export interface RunOptions {
+	/** set for this command, on top of the environment */
+	env?: Record<string, string>;
+	/** written to the command's stdin */
+	input?: string;
+}
+
 export interface Git {
 	/** The repository root the commands run in. */
 	readonly cwd: string;
@@ -8,7 +15,7 @@ export interface Git {
 	 * stdout of `git <args>`; rejects when git exits with an error. Exit codes in `okExit` are not
 	 * errors (`merge-tree` exits with 1 to say there were conflicts).
 	 */
-	run(args: readonly string[], okExit?: readonly number[]): Promise<string>;
+	run(args: readonly string[], okExit?: readonly number[], options?: RunOptions): Promise<string>;
 }
 
 /** Runs `gitPath` in `cwd`. */
@@ -18,14 +25,19 @@ export function gitRunner(cwd: string, gitPath = 'git'): Git {
 	const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
 	return {
 		cwd,
-		run: (args, okExit) => new Promise((resolve, reject) => {
-			execFile(gitPath, args, { cwd, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+		run: (args, okExit, options) => new Promise((resolve, reject) => {
+			const child = execFile(gitPath, args, { cwd, env: options?.env ? { ...env, ...options.env } : env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
 				if (error && !(typeof error.code === 'number' && okExit?.includes(error.code))) {
 					reject(new Error(`git ${args.join(' ')}: ${stderr.trim() || error.message}`));
 				} else {
 					resolve(stdout);
 				}
 			});
+			if (options?.input !== undefined) {
+				// a command that fails before it reads closes the pipe: the failure is reported above
+				child.stdin?.on('error', () => { });
+				child.stdin?.end(options.input);
+			}
 		}),
 	};
 }
@@ -35,7 +47,11 @@ export function memoized(git: Git): Git {
 	const cache = new Map<string, Promise<string>>();
 	return {
 		cwd: git.cwd,
-		run: (args, okExit) => {
+		run: (args, okExit, options) => {
+			if (options) {
+				// a command that is given something writes something: never from memory
+				return git.run(args, okExit, options);
+			}
 			const key = args.join('\0');
 			let hit = cache.get(key);
 			if (!hit) {

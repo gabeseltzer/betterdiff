@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { ContentProvider, SCHEME } from './content';
 import { DiffOpener } from './diffOpener';
+import { EditSaver, type SaveTo, type Saved } from './edit';
 import { type PullRequest, openPullRequests } from './git/github';
 import { tryRun } from './git/exec';
 import { checkoutBranch, short } from './git/model';
@@ -46,6 +47,7 @@ export interface Api {
 	readonly opener: DiffOpener;
 	readonly decorator: MoveDecorator;
 	readonly review: ReviewController;
+	readonly saver: EditSaver;
 	readonly reviewDecorator: ReviewDecorator;
 	readonly repositories: Repositories;
 	refresh(): Promise<void>;
@@ -119,6 +121,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		await vscode.commands.executeCommand('vscode.diff', left, right, `Since reviewed: ${commit.subject} (${short(was)} ↔ ${commit.short})`, { preview: true });
 	};
 	const opener = new DiffOpener(content, decorator, movesFor, { decorator: reviewDecorator, lines: reviewedLines });
+	opener.editable = config().get('edit.enabled', true);
 
 	// open pull requests per repository, asked for at most every few minutes
 	const prCache = new Map<string, { at: number; prs: Promise<PullRequest[] | undefined> }>();
@@ -245,7 +248,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 
 	// Nodes are rebuilt on every refresh, so a diff opened earlier holds an old one: find it
 	// again by its id, which starts with the view it is in.
-	const current = async (node: FileNode | undefined) => {
+	const current = async (node: Pick<FileNode, 'id'> | undefined) => {
 		const key = viewKeys.find((k) => node?.id.startsWith(k + '/'));
 		const fresh = node && key ? await providers[key].locate(node.id) : undefined;
 		return key && fresh ? { key, node: fresh } : undefined;
@@ -264,6 +267,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			vscode.window.setStatusBarMessage(step.kind === 'commit' ? `$(git-commit) ${step.commit.short} ${step.commit.subject}` : `$(edit) ${step.label}`, 5000);
 		}
 	};
+
+	// An edit of a commit's file was saved. A commit that was written has another id: the diff
+	// moves on to the same file in the commit that has the edit now (the amended commit, or the
+	// fixup). The document that was edited is read again either way: it is named for the commit
+	// it was opened at, which doesn't have the edit.
+	const afterSave = async ({ uri, rewrite }: Saved) => {
+		const node = opener.shownAs(uri);
+		if (rewrite && node) {
+			// don't wait for the watcher on HEAD
+			repos.invalidate();
+			const { owner } = node;
+			const id = owner.kind === 'commit' ? node.id.replace(`commit:${owner.commit.sha}`, `commit:${rewrite.commit}`) : node.id;
+			const fresh = await current({ id });
+			if (fresh?.node.kind === 'file' && opener.sides(fresh.node).right.toString() !== uri.toString()) {
+				await open(fresh.node, false);
+				const stale = vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputTextDiff && t.input.modified.toString() === uri.toString());
+				await Promise.resolve(vscode.window.tabGroups.close(stale)).catch(() => { });
+			}
+		}
+		content.reload(uri);
+	};
+	const saver = new EditSaver(content, (root) => repos.git(root), () => config().get<'ask' | SaveTo>('edit.saveTo', 'ask'), (saved) => void afterSave(saved));
 
 	// Next / Previous: from the diff in front, in the view it was opened from.
 	const move = async (dir: Direction, byCommit: boolean) => {
@@ -346,7 +371,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	};
 
 	context.subscriptions.push(
-		repos, decorator, reviewDecorator, opener, ...Object.values(views), repositoriesView,
+		repos, decorator, reviewDecorator, opener, saver, ...Object.values(views), repositoriesView,
+		vscode.commands.registerCommand('betterdiff.save', () => saver.saveActive()),
 		repositoriesView.onDidChangeVisibility(showActiveRepository),
 		vscode.commands.registerCommand('betterdiff.worktree.open', openFolder(false)),
 		vscode.commands.registerCommand('betterdiff.worktree.openInNewWindow', openFolder(true)),
@@ -356,12 +382,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		views.branch.onDidChangeCheckboxState(checked),
 		views.stack.onDidChangeCheckboxState(checked),
 		vscode.window.registerWebviewViewProvider('betterdiff.commits', graph),
-		vscode.workspace.registerFileSystemProvider(SCHEME, content, { isReadonly: true, isCaseSensitive: true }), content,
+		vscode.workspace.registerFileSystemProvider(SCHEME, content, { isCaseSensitive: true }), content,
 		vscode.window.registerFileDecorationProvider(new StatusDecorations()),
 		repos.onDidChange(refreshViews),
 		vscode.workspace.onDidChangeConfiguration((e) => {
 			if (e.affectsConfiguration('betterdiff')) {
 				decorator.enabled = config().get('moves.enabled', true);
+				opener.editable = config().get('edit.enabled', true);
 				void vscode.commands.executeCommand('setContext', 'betterdiff.commitPicked', picked !== undefined && scopeFiles() !== 'off');
 				refreshViews();
 				opener.redecorate();
@@ -475,7 +502,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 
 	await repos.discover();
 	followSourceControl(context, repos);
-	return { views: providers, graph, opener, decorator, review, reviewDecorator, repositories: repos, refresh: () => repos.discover() };
+	return { views: providers, graph, opener, decorator, review, saver, reviewDecorator, repositories: repos, refresh: () => repos.discover() };
 }
 
 /**

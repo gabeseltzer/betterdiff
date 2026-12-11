@@ -101,6 +101,30 @@ What is reviewed is kept in the workspace's state, per repository and branch: it
 machine. A repository's worktrees share it, so a branch's review follows the branch to whichever
 worktree has it checked out.
 
+## Editing a commit's file
+
+The right side of a diff of commits (the Commits and Stack views, the Branch view with uncommitted
+changes off) is the file as it is at a commit, and it can be edited. Saving it asks where the edit
+goes:
+
+- **The working tree**: the edit is merged into the file on disk, over the commit's file as the
+  common ancestor, so what changed there since that commit stays. Where the two conflict, the
+  file gets conflict markers and opens in the merge editor.
+- **A fixup commit above the commit**: a `fixup! …` commit right after the one that is open, with
+  the commits after it replayed on top. `git rebase --autosquash` folds it in later.
+- **Amend the commit**: the edit goes into the commit that is open, and the commits after it are
+  replayed on top.
+
+For the last two the commit has to be in the history of what is checked out, with no merge commit
+after it. The new commits are written before anything moves: when a later commit conflicts with
+the edit, or the working tree has uncommitted changes to a file that would change, nothing
+changes and the save fails with the reason. Then the branch, the index and the working tree move
+together, and the diff moves on to the commit that has the edit. Other branches that pointed into
+the rewritten commits move along when `rebase.updateRefs` is on, as they do in a rebase.
+
+`betterdiff.edit.saveTo` picks one without asking (auto save needs that: it doesn't ask), and
+`betterdiff.edit.enabled` turns editing off. The left side is always read-only.
+
 ## Moved code
 
 Like `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`, in the diff
@@ -128,6 +152,8 @@ Colors: `betterdiff.movedBackground`, `betterdiff.movedAlternateBackground`,
 | `betterdiff.review.baseAction` | `label` | `label`, `icon` or `menu`: how a commit offers Set Review Base Here when the pointer is on it. |
 | `betterdiff.review.scopeFiles` | `filter` | `filter`, `dim` or `off`: what the Branch view does with the files the open commit didn't change. |
 | `betterdiff.review.dimReviewed` | `true` | Dim the lines reviewed commits wrote. |
+| `betterdiff.edit.enabled` | `true` | The right side of a diff of commits can be edited. |
+| `betterdiff.edit.saveTo` | `ask` | `ask`, `workingTree`, `fixup` or `amend`: where a save of an edited file of a commit goes. |
 | `betterdiff.moves.enabled` | `true` | |
 | `betterdiff.moves.minLines` / `minCharacters` / `bridgeLines` | 3 / 20 / 2 | What counts as a moved block. |
 

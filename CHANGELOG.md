@@ -1,5 +1,16 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- The right side of a diff of commits can be edited. Saving asks where the edit goes: the file on
+  disk (merged with what changed there since the commit; a conflict opens in the merge editor), a
+  fixup commit right above the commit that is open, or that commit itself, with the commits after
+  it replayed on top. `betterdiff.edit.saveTo` picks one without asking; `betterdiff.edit.enabled`
+  turns editing off.
+
 ## 0.1.3
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
