@@ -4,7 +4,7 @@ import { lines } from '../repo';
 import { harness } from './reviewRepo';
 
 suite('review: the base', function () {
-	this.timeout(120000);
+	this.timeout(60000);
 	const { setup, state, branchFiles } = harness();
 
 	test('reviewed commits right above the base can be folded into it', async () => {

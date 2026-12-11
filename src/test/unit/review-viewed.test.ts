@@ -4,7 +4,7 @@ import { commitRoots } from '../../views/roots';
 import { LIST, harness } from './reviewRepo';
 
 suite('review: viewed files', function () {
-	this.timeout(120000);
+	this.timeout(60000);
 	const { setup, state, branchFiles } = harness();
 
 	test('a commit whose files are all viewed is reviewed', async () => {

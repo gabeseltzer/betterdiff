@@ -1,5 +1,5 @@
 // What the review tests share: a small branch to review, copied for each test.
-import { gitRunner, memoized } from '../../git/exec';
+import { type Git, gitRunner, memoized } from '../../git/exec';
 import { ReviewController } from '../../review/controller';
 import { type Memento, ReviewStore } from '../../review/store';
 import { type ComparisonNode, type Settings, childrenOf } from '../../views/nodes';
@@ -53,8 +53,22 @@ export function harness() {
 		const made = featureRepo();
 		repos.push(made.repo);
 		const store = new ReviewStore(memento());
+		// As the extension has it: what git said is kept until the repository changes, which here
+		// is whenever the test writes to it.
+		let git: Git | undefined;
+		for (const change of ['write', 'commit', 'git'] as const) {
+			const run = made.repo[change].bind(made.repo) as (...args: unknown[]) => unknown;
+			(made.repo as unknown as Record<string, unknown>)[change] = (...args: unknown[]) => {
+				git = undefined;
+				try {
+					return run(...args);
+				} finally {
+					git = undefined;
+				}
+			};
+		}
 		const context = (): RootContext => ({
-			git: memoized(gitRunner(made.repo.dir)), root: made.repo.dir, settings: LIST, baseBranch: '', pullRequests: async () => undefined,
+			git: git ??= memoized(gitRunner(made.repo.dir)), root: made.repo.dir, settings: LIST, baseBranch: '', pullRequests: async () => undefined,
 			review: (branch) => store.data(made.repo.dir, branch),
 		});
 		return { ...made, store, context, review: new ReviewController(store, context) };

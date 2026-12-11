@@ -6,7 +6,7 @@ import { lines } from '../repo';
 import { LIST, harness } from './reviewRepo';
 
 suite('review: viewed in the branch', function () {
-	this.timeout(120000);
+	this.timeout(60000);
 	const { setup, branchFiles } = harness();
 
 	test('a file viewed in every commit above the review base that changed it is viewed in the branch', async () => {
