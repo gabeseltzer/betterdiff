@@ -174,6 +174,36 @@ suite('review', function () {
 		assert.deepEqual([...await review.viewedIn(last)], [second.change.path]);
 	});
 
+	test('a file viewed in the branch is viewed in each commit above the review base that changed it', async () => {
+		const { a, b, c, context, review } = setup();
+		const inCommit = async (sha: string) => {
+			const node = (await commitRoots(context()) as CommitNode[]).find((n) => n.commit.sha === sha)!;
+			await childrenOf(node, LIST);
+			return [...await review.viewedIn(node)].sort();
+		};
+		const file = async (path: string) => (await branchFiles(context)).files!.find((f) => f.change.path === path)!;
+
+		// a.ts is a's only file, and one of c's two
+		await review.setViewed(await file('a.ts'), true);
+		assert.deepEqual([await inCommit(a), await inCommit(b), await inCommit(c)], [['a.ts'], [], ['a.ts']]);
+		assert.deepEqual([...(await state(context)).reviewed], [a]);
+		await review.setViewed(await file('c.ts'), true);
+		assert.deepEqual([...(await state(context)).reviewed].sort(), [a, c].sort());
+
+		await review.setViewed(await file('a.ts'), false);
+		assert.deepEqual([await inCommit(a), await inCommit(c)], [[], ['c.ts']]);
+		assert.deepEqual([...(await state(context)).reviewed], []);
+
+		// below the review base, a commit is left as it is
+		await review.setReviewed(a);
+		await review.setBase(a);
+		await review.setViewed(await file('a.ts'), false);
+		assert.deepEqual(await inCommit(a), ['a.ts']);
+		assert.deepEqual([...(await state(context)).reviewed], [a]);
+		await review.setViewed(await file('a.ts'), true);
+		assert.deepEqual(await inCommit(c), ['a.ts', 'c.ts']);
+	});
+
 	test('a commit marked reviewed has its files viewed, and neither once it is unmarked', async () => {
 		const { c, context, review } = setup();
 		const commit = async () => {

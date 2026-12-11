@@ -1,7 +1,7 @@
 // What the review commands do to the store. No vscode import.
 import type { Git } from '../git/exec';
 import { type Commit, changedFiles, commitComparison, currentBranch } from '../git/model';
-import type { CommitNode, ComparisonNode, FileNode } from '../views/nodes';
+import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type FileNode } from '../views/nodes';
 import { type BranchReview, type RootContext, currentReview } from '../views/roots';
 import { fingerprint, patchId } from './state';
 import type { ReviewData, ReviewStore } from './store';
@@ -109,8 +109,29 @@ export class ReviewController {
 	}
 
 	/**
+	 * The commits above the review base that changed a file of the branch's comparison with it,
+	 * each with the paths it changed: seeing the file there is seeing what each of them did to it.
+	 */
+	private async commitsOf(file: FileNode): Promise<{ commit: Commit; id: string; path: string; paths: string[] }[]> {
+		const at = file.owner.id === BRANCH_COMPARISON ? await this.current() : undefined;
+		if (!at) {
+			return [];
+		}
+		const names = new Set([file.change.path, ...(file.change.oldPath ? [file.change.oldPath] : [])]);
+		const found = await Promise.all(at.state.commits.filter((c) => !at.state.folded.has(c.sha)).map(async (commit) => {
+			const cmp = commitComparison(commit);
+			const paths = (await changedFiles(at.git, cmp.base, cmp.head)).map((c) => c.path);
+			const path = paths.find((p) => names.has(p));
+			const id = at.state.patchIds.get(commit.sha);
+			return path !== undefined && id ? [{ commit, id, path, paths }] : [];
+		}));
+		return found.flat();
+	}
+
+	/**
 	 * Marks a file viewed or not. A commit is reviewed when all its files are viewed, and not
-	 * while one of them isn't.
+	 * while one of them isn't. A file of the branch's comparison with the base takes the commits
+	 * that changed it along: viewed there is viewed in each of them, and the same for not.
 	 */
 	async setViewed(file: FileNode, viewed: boolean): Promise<void> {
 		const { owner, change } = file;
@@ -119,7 +140,20 @@ export class ReviewController {
 		]);
 		const all = viewed && (owner.files ?? []).every((f) => f === file || before.has(f.change.path));
 		const id = owner.kind === 'commit' ? await patchId(owner.git, owner.commit) : undefined;
+		const commits = owner.kind === 'comparison' ? await this.commitsOf(file) : [];
 		await this.store.update(owner.root, key, (data) => {
+			for (const c of commits) {
+				const theirs = data.viewed[`commit:${c.id}`] ??= {};
+				if (viewed) {
+					theirs[c.path] = COMMIT_FILE;
+					if (c.paths.every((p) => theirs[p] !== undefined)) {
+						data.reviewed[c.id] = { subject: c.commit.subject, sha: c.commit.sha };
+					}
+				} else {
+					delete theirs[c.path];
+					delete data.reviewed[c.id];
+				}
+			}
 			const files = data.viewed[scope] ??= {};
 			if (viewed) {
 				files[change.path] = print;

@@ -1,5 +1,10 @@
 # Change Log
 
+## 0.1.1
+
+- A file ticked or unticked in the Branch view's comparison with the base is ticked or unticked in
+  each commit above the review base that changed it.
+
 ## 0.1.0
 
 - Reviewing: a checkbox per commit (reviewed) and per file (viewed), a review base the Branch
