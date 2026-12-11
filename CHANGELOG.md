@@ -1,5 +1,16 @@
 # Change Log
 
+## 0.1.2
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- Breadcrumbs (path, symbol at the cursor, a picker on each folder) on the sides of a diff that are
+  not on disk: the Commits and Stack views, the upstream comparison, and the Branch view with
+  uncommitted changes off. A folder lists what was in it at that commit.
+- The two sides of a diff each have their own symbols in the Outline and Go to Symbol; before, both
+  could show the symbols of one side.
+
 ## 0.1.1
 
 - A file ticked or unticked in the Branch view's comparison with the base is ticked or unticked in

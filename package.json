@@ -2,7 +2,7 @@
 	"name": "betterdiff",
 	"displayName": "Better Diff",
 	"description": "A sidebar for branch, upstream, stacked-branch and commit-by-commit diffs, opened one file at a time side by side, with moved code dimmed.",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"publisher": "gabeseltzer",
 	"author": {
 		"name": "Gabriel Seltzer"
