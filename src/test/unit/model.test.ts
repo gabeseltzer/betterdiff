@@ -3,7 +3,7 @@ import { gitRunner, memoized } from '../../git/exec';
 import { parsePullRequests } from '../../git/github';
 import {
 	EMPTY_TREE, WORKING_TREE, aheadBehind, baseBranch, branchRef, changedFiles, commitComparison, commitsBetween, comparePaths, currentBranch,
-	fileAt, isDirty, localStackParents, mergeBase, parseNameStatus, parseNumstat, resolve, upstreamOf,
+	entriesIn, entryAt, fileAt, isDirty, localStackParents, mergeBase, parseLsTree, parseNameStatus, parseNumstat, resolve, upstreamOf,
 } from '../../git/model';
 import { TestRepo, lines, stackedRepo } from '../repo';
 
@@ -23,6 +23,16 @@ suite('git: parsing', () => {
 		assert.deepEqual(stats.get('src/a.ts'), { added: 3, deleted: 1, binary: false });
 		assert.deepEqual(stats.get('new name.ts'), { added: 0, deleted: 0, binary: false });
 		assert.deepEqual(stats.get('img.png'), { binary: true });
+	});
+
+	test('ls-tree entries: files, folders, submodules, names with spaces', () => {
+		const out = '100644 blob 8bbc6a1e    2220\tsrc/a b.ts\x00040000 tree 071b79ad       -\tsrc/deep\x00160000 commit 3cdf0426       -\tvendor\x00';
+		assert.deepEqual(parseLsTree(out), [
+			{ path: 'src/a b.ts', type: 'blob', size: 2220 },
+			{ path: 'src/deep', type: 'tree', size: 0 },
+			{ path: 'vendor', type: 'commit', size: 0 },
+		]);
+		assert.deepEqual(parseLsTree(''), []);
 	});
 
 	test('paths sort folders before files at every level', () => {
@@ -92,6 +102,18 @@ suite('git: a stacked repository', function () {
 		assert.equal(await fileAt(g, 'master', 'src\\b.ts'), lines('// b', 'export const b = 2;'));
 		assert.equal(await fileAt(g, 'master', 'src/one.ts'), '');
 		assert.equal(await fileAt(g, EMPTY_TREE, 'src/b.ts'), '');
+	});
+
+	test('what a path is at a commit, and what a folder holds', async () => {
+		const b = lines('// b', 'export const b = 2;');
+		assert.deepEqual(await entryAt(g, 'master', 'src/b.ts'), { path: 'src/b.ts', type: 'blob', size: Buffer.byteLength(b) });
+		assert.deepEqual(await entryAt(g, 'master', 'src'), { path: 'src', type: 'tree', size: 0 });
+		assert.deepEqual(await entryAt(g, 'master', ''), { path: '', type: 'tree', size: 0 });
+		assert.equal(await entryAt(g, 'master', 'src/one.ts'), undefined);
+		assert.equal(await entryAt(g, 'master', 'src/*.ts'), undefined, 'a path is not a pattern');
+		assert.deepEqual((await entriesIn(g, 'master', '')).map((e) => [e.path, e.type]), [['README.md', 'blob'], ['src', 'tree']]);
+		assert.deepEqual((await entriesIn(g, 'feature-3', 'src')).map((e) => e.path), ['src/a.ts', 'src/b.ts', 'src/deep', 'src/one.ts']);
+		assert.deepEqual(await entriesIn(g, EMPTY_TREE, 'src'), []);
 	});
 
 	test('branch names resolve locally first, then on origin', async () => {

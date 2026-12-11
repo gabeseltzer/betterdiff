@@ -328,7 +328,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		views.branch.onDidChangeCheckboxState(checked),
 		views.stack.onDidChangeCheckboxState(checked),
 		vscode.window.registerWebviewViewProvider('betterdiff.commits', graph),
-		vscode.workspace.registerTextDocumentContentProvider(SCHEME, content),
+		vscode.workspace.registerFileSystemProvider(SCHEME, content, { isReadonly: true, isCaseSensitive: true }), content,
 		vscode.window.registerFileDecorationProvider(new StatusDecorations()),
 		repos.onDidChange(refreshViews),
 		vscode.workspace.onDidChangeConfiguration((e) => {
