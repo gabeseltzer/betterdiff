@@ -1,6 +1,6 @@
 // What the review commands do to the store. No vscode import.
 import type { Git } from '../git/exec';
-import { type Commit, currentBranch } from '../git/model';
+import { type Commit, type FileChange, type Comparison, WORKING_TREE, changedFiles, currentBranch } from '../git/model';
 import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type FileNode } from '../views/nodes';
 import { type BranchReview, type RootContext, currentReview } from '../views/roots';
 import { fingerprint, fingerprints, patchId, pathsOf } from './state';
@@ -46,7 +46,15 @@ export class ReviewController {
 		if (!at || !commit || !id) {
 			return;
 		}
-		await this.store.update(at.root, at.key, await this.marking(at.git, commit, id, on ?? !at.state.reviewed.has(sha)));
+		const to = on ?? !at.state.reviewed.has(sha);
+		const [mark, carry] = await Promise.all([
+			this.marking(at.git, commit, id, to),
+			pathsOf(at.git, [commit]).then((paths) => this.carrying(commit, paths.get(sha) ?? [], to)),
+		]);
+		await this.store.update(at.root, at.key, (data) => {
+			mark(data);
+			carry(data);
+		});
 	}
 
 	/** Starts the branch comparison at `sha`: it and everything below it leave the comparison. */
@@ -113,12 +121,8 @@ export class ReviewController {
 	 * The commits above the review base that changed a file of the branch's comparison with it,
 	 * each with the paths it changed: seeing the file there is seeing what each of them did to it.
 	 */
-	private async commitsOf(file: FileNode): Promise<{ commit: Commit; id: string; path: string; paths: string[] }[]> {
-		const at = file.owner.id === BRANCH_COMPARISON ? await this.current() : undefined;
-		if (!at) {
-			return [];
-		}
-		const names = new Set([file.change.path, ...(file.change.oldPath ? [file.change.oldPath] : [])]);
+	private async commitsOf(at: BranchReview & { git: Git }, change: FileChange): Promise<{ commit: Commit; id: string; path: string; paths: string[] }[]> {
+		const names = new Set([change.path, ...(change.oldPath ? [change.oldPath] : [])]);
 		const above = at.state.commits.filter((c) => !at.state.folded.has(c.sha));
 		const changed = await pathsOf(at.git, above);
 		return above.flatMap((commit) => {
@@ -130,9 +134,44 @@ export class ReviewController {
 	}
 
 	/**
+	 * How to carry what was just done to `paths` of a commit over to the branch's comparison with
+	 * the base. A file of it is viewed once it is viewed in every commit above the review base that
+	 * changed it (and nothing uncommitted is in its diff: no commit showed that), and not viewed
+	 * once it isn't in one of them. A commit at or below the review base carries nothing.
+	 */
+	private async carrying(commit: Pick<Commit, 'sha'>, paths: readonly string[], viewed: boolean): Promise<(data: ReviewData) => void> {
+		const ctx = this.context();
+		const at = await this.current();
+		const tip = at?.state.commits.at(-1)?.sha;
+		if (!ctx || !at || !tip || at.state.folded.has(commit.sha) || !at.state.commits.some((c) => c.sha === commit.sha)) {
+			return () => { };
+		}
+		const cmp: Comparison = { base: at.state.base?.sha ?? at.fork, head: ctx.settings.includeWorkingTree ? WORKING_TREE : tip, baseLabel: '', headLabel: '' };
+		const files = (await changedFiles(at.git, cmp.base, cmp.head)).filter((f) => paths.includes(f.path) || (f.oldPath !== undefined && paths.includes(f.oldPath)));
+		if (!viewed) {
+			return (data) => {
+				for (const file of files) {
+					delete data.viewed[BRANCH_COMPARISON]?.[file.path];
+				}
+			};
+		}
+		const [prints, committed] = await Promise.all([fingerprints(at.git, cmp, files), fingerprints(at.git, { ...cmp, head: tip }, files)]);
+		const seen = await Promise.all(files.filter((f) => prints.has(f.path) && prints.get(f.path) === committed.get(f.path))
+			.map(async (file) => ({ file, commits: await this.commitsOf(at, file) })));
+		return (data) => {
+			for (const { file, commits } of seen) {
+				if (commits.length > 0 && commits.every((c) => data.viewed[`commit:${c.id}`]?.[c.path] !== undefined)) {
+					(data.viewed[BRANCH_COMPARISON] ??= {})[file.path] = prints.get(file.path)!;
+				}
+			}
+		};
+	}
+
+	/**
 	 * Marks a file viewed or not. A commit is reviewed when all its files are viewed, and not
 	 * while one of them isn't. A file of the branch's comparison with the base takes the commits
-	 * that changed it along: viewed there is viewed in each of them, and the same for not.
+	 * that changed it along: viewed there is viewed in each of them, and the same for not. A file
+	 * of one of those commits takes the comparison's file along in turn (see `carrying`).
 	 */
 	async setViewed(file: FileNode, viewed: boolean): Promise<void> {
 		const { owner, change } = file;
@@ -141,7 +180,9 @@ export class ReviewController {
 		]);
 		const all = viewed && (owner.files ?? []).every((f) => f === file || before.has(f.change.path));
 		const id = owner.kind === 'commit' ? await patchId(owner.git, owner.commit) : undefined;
-		const commits = owner.kind === 'comparison' ? await this.commitsOf(file) : [];
+		const at = owner.id === BRANCH_COMPARISON ? await this.current() : undefined;
+		const commits = at ? await this.commitsOf(at, change) : [];
+		const carry = owner.kind === 'commit' ? await this.carrying(owner.commit, [change.path], viewed) : undefined;
 		await this.store.update(owner.root, key, (data) => {
 			for (const c of commits) {
 				const theirs = data.viewed[`commit:${c.id}`] ??= {};
@@ -168,6 +209,7 @@ export class ReviewController {
 					delete data.reviewed[id];
 				}
 			}
+			carry?.(data);
 		});
 	}
 }

@@ -1,5 +1,14 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- A file viewed in every commit above the review base that changed it is viewed in the Branch
+  view's comparison with the base, and unticking it in one of those commits unticks it there.
+  Marking a commit reviewed or not does the same for its files.
+
 ## 0.1.2
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
