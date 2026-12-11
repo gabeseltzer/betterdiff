@@ -105,6 +105,66 @@ suite('review', function () {
 		assert.deepEqual([...(await state(context)).reviewed], [a]);
 	});
 
+	test('a stacked branch starts at the tip of the branch below, until a base is set on it', async () => {
+		const { repo, a, c, context, review } = setup();
+		repo.git('checkout', '-q', '-b', 'upper');
+		const d = repo.commit('d', { 'd.ts': lines('d') });
+		repo.commit('e', { 'e.ts': lines('e') });
+
+		let s = await state(context);
+		assert.deepEqual([s.base?.sha, s.stackedOn], [c, 'feature']);
+		assert.equal(s.folded.size, 3);
+		let base = await branchFiles(context);
+		assert.equal(base.label, 'upper ↔ feature');
+		assert.equal(base.cmp.base, c);
+		assert.deepEqual(base.files!.map((f) => f.change.path), ['d.ts', 'e.ts']);
+		const graph = await commitGraph(context());
+		assert.deepEqual([graph.divider?.before, graph.divider?.set], [c, true]);
+
+		// the branch below sits on the base branch
+		repo.git('checkout', '-q', 'feature');
+		assert.equal((await branchFiles(context)).label, 'feature ↔ master');
+		assert.equal((await state(context)).base, undefined);
+		// it moved on: history no longer says what the branch above is stacked on, a pull request does
+		repo.commit('later', { 'later.ts': lines('later') });
+		repo.git('checkout', '-q', 'upper');
+		assert.equal((await state(context)).base, undefined);
+		const pr = { number: 1, title: 'upper', head: 'upper', base: 'feature', url: '', draft: false };
+		s = await state(() => ({ ...context(), pullRequests: async () => [pr] }));
+		assert.deepEqual([s.base?.sha, s.stackedOn], [c, 'feature'], 'where the branch left the one below');
+		repo.git('checkout', '-q', 'feature');
+		repo.git('reset', '-q', '--hard', c);
+		repo.git('checkout', '-q', 'upper');
+
+		// a base set on the branch is kept, whatever is checked out in between
+		await review.setBase(d);
+		repo.git('checkout', '-q', 'feature');
+		repo.git('checkout', '-q', 'upper');
+		s = await state(context);
+		assert.deepEqual([s.base?.sha, s.stackedOn], [d, undefined]);
+		base = await branchFiles(context);
+		assert.deepEqual([base.label, base.contextValue], ['upper ↔ review base', 'betterdiff.comparison.reviewBase.stacked']);
+		await review.setBase(a);
+		assert.equal((await state(context)).base?.sha, a, 'below the branch below, too');
+
+		// so is the merge base, once the base was put back there
+		await review.resetBase();
+		s = await state(context);
+		assert.deepEqual([s.base, s.stackedOn], [undefined, undefined]);
+		base = await branchFiles(context);
+		assert.equal(base.label, 'upper ↔ master');
+		assert.deepEqual(base.files!.map((f) => f.change.path), ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts']);
+		const pinned = await commitGraph(context());
+		assert.deepEqual([pinned.divider?.set, pinned.divider?.below], [false, 'feature']);
+		assert.equal((await branchFiles(context)).contextValue, 'betterdiff.comparison.stacked');
+		// and from there, or from a base that was set, back to the branch below
+		assert.equal(await review.canFollowStack(), 'feature');
+		await review.resetBase('default');
+		assert.equal(await review.canFollowStack(), undefined, 'it is there');
+		assert.equal((await commitGraph(context())).divider?.below, undefined);
+		assert.equal((await branchFiles(context)).label, 'upper ↔ feature');
+	});
+
 	test('a rebase keeps what is reviewed and where the base is; an amended commit is told', async () => {
 		const { repo, a, b, context, review } = setup();
 		await review.setReviewed(a);

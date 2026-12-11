@@ -20,12 +20,14 @@ export interface DividerModel {
 	beforeId?: string;
 	label: string;
 	set: boolean;
+	/** the base can be put back at the branch below in the stack */
+	stacked: boolean;
 	fold?: { sha: string; count: number };
 }
 
 export function dividerModel(graph: CommitGraph): DividerModel | undefined {
 	const { divider } = graph;
-	return divider && { beforeId: graph.rows.find((r) => r.sha === divider.before)?.node.id, label: divider.label, set: divider.set, fold: divider.fold };
+	return divider && { beforeId: graph.rows.find((r) => r.sha === divider.before)?.node.id, label: divider.label, set: divider.set, stacked: divider.below !== undefined, fold: divider.fold };
 }
 
 export interface RowModel {

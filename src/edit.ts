@@ -5,10 +5,16 @@ import * as vscode from 'vscode';
 import { type ContentProvider, type SavedEdit, isEditable, revUri } from './content';
 import type { Git } from './git/exec';
 import { fileAt, short } from './git/model';
-import { EditError, type Rewrite, commitTarget, mergeIntoWorkingTree, rewriteCommit } from './git/rewrite';
+import { type CommitTarget, EditError, type How, type Rewrite, commitTarget, mergeIntoWorkingTree, rewriteCommit, writersOf } from './git/rewrite';
 import { samePath } from './repo';
 
-export type SaveTo = 'workingTree' | 'fixup' | 'amend';
+export type SaveTo = 'workingTree' | How;
+
+/** Where an edit goes, and for a commit, which one: the one open, or the one that wrote the lines. */
+interface Choice {
+	to: SaveTo;
+	target?: string;
+}
 
 export interface Saved {
 	uri: vscode.Uri;
@@ -24,7 +30,7 @@ export class EditSaver implements vscode.Disposable {
 	/** why each document is being saved: a save doesn't say by itself */
 	private readonly reasons = new Map<string, vscode.TextDocumentSaveReason>();
 	/** what was picked before the save was started (the Save command) */
-	private readonly chosen = new Map<string, SaveTo>();
+	private readonly chosen = new Map<string, Choice>();
 	/** what to do once the editor has the document down as saved */
 	private readonly after = new Map<string, () => void>();
 	private readonly subscriptions: vscode.Disposable[];
@@ -68,8 +74,8 @@ export class EditSaver implements vscode.Disposable {
 		if (!doc.isDirty) {
 			return;
 		}
-		const q = JSON.parse(uri.query) as { root: string; rev: string };
-		const to = this.setting() === 'ask' ? await this.choose(q.root, q.rev, uri.path.slice(1)) : undefined;
+		const q = JSON.parse(uri.query) as { root: string; rev: string; vs?: string };
+		const to = this.setting() === 'ask' ? await this.choose({ root: q.root, rev: q.rev, vs: q.vs, path: uri.path.slice(1), text: doc.getText() }) : undefined;
 		if (this.setting() === 'ask' && !to) {
 			return;
 		}
@@ -83,27 +89,60 @@ export class EditSaver implements vscode.Disposable {
 		}
 	}
 
-	private async choose(root: string, rev: string, file: string): Promise<SaveTo | undefined> {
-		const target = await commitTarget(this.gitFor(root), rev);
-		const items: (vscode.QuickPickItem & { to: SaveTo })[] = [{
-			to: 'workingTree', label: '$(file) Save to the working tree',
-			detail: `Merges the edit into ${file} on disk, keeping what changed there since ${short(rev)}. No commit changes.`,
+	/**
+	 * The commits an edit can go to: the one open, and the one that wrote the lines it changed,
+	 * when that is one other commit of the comparison (in the diff of a whole branch, the commit
+	 * open is its tip, whichever commit a line is from).
+	 */
+	private async targets(edit: SavedEdit): Promise<{ open: CommitTarget | string; wrote?: CommitTarget }> {
+		const git = this.gitFor(edit.root);
+		const open = await commitTarget(git, edit.rev);
+		if (typeof open === 'string' || !edit.vs) {
+			return { open };
+		}
+		const writers = await writersOf(git, edit.vs, { rev: edit.rev, file: edit.path, text: edit.text }).catch(() => []);
+		const wrote = writers.length === 1 && writers[0] !== open.sha ? await commitTarget(git, writers[0]) : undefined;
+		return { open, wrote: typeof wrote === 'string' ? undefined : wrote };
+	}
+
+	private async choose(edit: SavedEdit): Promise<Choice | undefined> {
+		type Item = vscode.QuickPickItem & { choice?: Choice };
+		const { open, wrote } = await this.targets(edit);
+		const items: Item[] = [{
+			choice: { to: 'workingTree' }, label: '$(file) Save to the working tree',
+			detail: `Merges the edit into ${edit.path} on disk, keeping what changed there since ${short(edit.rev)}. No commit changes.`,
 		}];
-		if (typeof target !== 'string') {
-			const after = target.later ? plural(target.later, 'commit') + ' after it' : undefined;
+		// what a remote has of the commits a choice rewrites
+		const force = (pushed: number) => (pushed ? ` $(warning) ${pushed === 1 ? 'One of them is' : `${pushed} of them are`} on a remote already: pushing takes a force push.` : '');
+		const offer = (target: CommitTarget, heading: string) => {
+			const name = `${target.short} ${target.subject}`;
+			const after = plural(target.later, 'commit') + ' after it';
+			items.push({ kind: vscode.QuickPickItemKind.Separator, label: heading });
+			if (target.later) {
+				items.push({
+					choice: { to: 'fixupTip', target: target.sha }, label: `$(git-commit) Add a fixup commit at the tip, for ${name}`,
+					detail: 'A new commit on top of what is checked out: no commit is rewritten. git rebase --autosquash folds it in.',
+				});
+			}
 			items.push({
-				to: 'fixup', label: `$(git-commit) Add a fixup commit above ${target.short} ${target.subject}`,
-				detail: after ? `Rewrites ${after}, on top of the fixup.` : 'A new commit, on top of what is checked out.',
+				choice: { to: 'fixup', target: target.sha }, label: `$(git-commit) Add a fixup commit ${target.later ? 'right above' : 'for'} ${name}`,
+				detail: target.later ? `Rewrites ${after}, on top of the fixup.${force(target.pushed.later)}` : 'A new commit on top of what is checked out: no commit is rewritten.',
 			}, {
-				to: 'amend', label: `$(edit) Amend ${target.short} ${target.subject}`,
-				detail: after ? `Rewrites the commit, and ${after}.` : 'Rewrites the commit.',
+				choice: { to: 'amend', target: target.sha }, label: `$(edit) Amend ${name}`,
+				detail: (target.later ? `Rewrites the commit and ${after}.` : 'Rewrites the commit.') + force(target.pushed.later + (target.pushed.self ? 1 : 0)).replace('One of them is', target.later ? 'One of them is' : 'It is'),
 			});
+		};
+		if (wrote) {
+			offer(wrote, 'The commit that wrote the lines you changed');
+		}
+		if (typeof open !== 'string') {
+			offer(open, wrote ? 'The commit open in this diff' : 'Commit it');
 		}
 		const picked = await vscode.window.showQuickPick(items, {
-			title: `Save the edit of ${path.basename(file)} at ${short(rev)}`,
-			placeHolder: typeof target === 'string' ? `It can't be committed: ${target}` : 'Where the edit goes',
+			title: `Save the edit of ${path.basename(edit.path)} at ${short(edit.rev)}`,
+			placeHolder: typeof open === 'string' ? `It can't be committed: ${open}` : 'Where the edit goes',
 		});
-		return picked?.to;
+		return picked?.choice;
 	}
 
 	// What the file system does with a save. Rejecting fails the save: the document stays dirty.
@@ -115,25 +154,32 @@ export class EditSaver implements vscode.Disposable {
 		if ((await fileAt(git, edit.rev, edit.path)).includes('�')) {
 			throw new EditError(`${edit.path} is not UTF-8 text at ${short(edit.rev)}: it can't be saved from here.`);
 		}
-		let to = this.chosen.get(key) ?? (this.setting() === 'ask' ? undefined : this.setting() as SaveTo);
-		if (!to) {
+		let choice = this.chosen.get(key);
+		const setting = this.setting();
+		if (!choice && setting !== 'ask') {
+			// as the picker would list first: the commit that wrote the lines, else the one open
+			choice = { to: setting, target: setting === 'workingTree' ? undefined : (await this.targets(edit)).wrote?.sha };
+		}
+		if (!choice) {
 			if (reason !== undefined && reason !== vscode.TextDocumentSaveReason.Manual) {
 				throw new EditError('Auto save can\'t choose where the edit of a commit goes. Save it yourself, or set betterdiff.edit.saveTo.');
 			}
-			to = await this.choose(edit.root, edit.rev, edit.path);
-			if (!to) {
+			choice = await this.choose(edit);
+			if (!choice) {
 				throw new EditError('Nothing was chosen to save the edit to.');
 			}
 		}
+		const { to } = choice;
 		let rewrite: Rewrite | undefined;
 		let then: (() => void) | undefined;
 		if (to === 'workingTree') {
 			then = await this.toWorkingTree(git, edit);
 		} else {
-			rewrite = await rewriteCommit(git, edit.rev, edit.path, edit.text, to);
-			const was = short(edit.rev);
+			const target = choice.target ?? edit.rev;
+			rewrite = await rewriteCommit(git, { rev: edit.rev, file: edit.path, text: edit.text }, to, target);
+			const was = short(target);
 			vscode.window.setStatusBarMessage(!rewrite ? `${was} already has this text`
-				: (to === 'amend' ? `$(edit) Amended ${was} as ${short(rewrite.commit)}` : `$(git-commit) Added fixup ${short(rewrite.commit)} above ${was}`)
+				: (to === 'amend' ? `$(edit) Amended ${was} as ${short(rewrite.commit)}` : `$(git-commit) Added fixup ${short(rewrite.commit)} ${to === 'fixup' ? 'above' : 'at the tip, for'} ${was}`)
 					+ (rewrite.replayed ? `, and replayed ${plural(rewrite.replayed, 'commit')} after it` : '')
 					+ (rewrite.branches.length ? ` (moved ${rewrite.branches.join(', ')})` : ''), 8000);
 		}

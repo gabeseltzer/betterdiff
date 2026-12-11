@@ -3,7 +3,7 @@ import type { Git } from '../git/exec';
 import type { PullRequest } from '../git/github';
 import { WORKING_TREE, aheadBehind, baseBranch, branchRef, commitComparison, currentBranch, graphLog, localStackParents, mergeBase, replayedTree, resolve, short, upstreamOf } from '../git/model';
 import { LANE_COLORS, type LaneColor } from '../lanes';
-import { type ReviewState, reviewState } from '../review/state';
+import { type ReviewState, type StackedBase, reviewState } from '../review/state';
 import type { ReviewData } from '../review/store';
 import { type StackLayer, buildStack, mergeLinks } from '../stack';
 import { type CommitNode, type ComparisonNode, type MessageNode, type Node, type Settings, message, uncommittedNode } from './nodes';
@@ -51,18 +51,34 @@ export interface BranchReview {
 	state: ReviewState;
 }
 
-const reviewOf = async (ctx: RootContext, head: Head, fork: string): Promise<BranchReview | undefined> => {
+/**
+ * Where the branch below `head` in its stack ends (its merge base with `head`: the branch below
+ * may have moved on). None for a branch that sits on the base branch.
+ */
+async function stackedBase(ctx: RootContext, head: Head, trunkRef: string, fork: string): Promise<StackedBase | undefined> {
+	const trunk = await trunkName(ctx.git, trunkRef);
+	if (!head.branch || head.branch === trunk) {
+		return undefined;
+	}
+	const { layers } = await stackOf(ctx, head.branch, trunkRef, trunk);
+	const parent = layers.find((l) => l.current)?.parent;
+	const ref = parent && parent !== trunk ? await branchRef(ctx.git, parent) : undefined;
+	const sha = ref && await mergeBase(ctx.git, ref, head.sha);
+	return parent && sha && sha !== fork ? { sha, parent } : undefined;
+}
+
+const reviewOf = async (ctx: RootContext, head: Head, trunkRef: string, fork: string): Promise<BranchReview | undefined> => {
 	const key = head.branch ?? 'HEAD';
 	const data = ctx.review?.(key);
-	return data && { key, fork, state: await reviewState(ctx.git, data, fork, head.sha) };
+	return data && { key, fork, state: await reviewState(ctx.git, data, fork, head.sha, () => stackedBase(ctx, head, trunkRef, fork)) };
 };
 
-/** The review of the checked-out branch since it forked from the base branch. */
+/** The review of the checked-out branch since it forked from the base branch: its base is in `state`. */
 export async function currentReview(ctx: RootContext): Promise<BranchReview | undefined> {
 	const head = await headOf(ctx);
 	const base = head && await baseBranch(ctx.git, ctx.baseBranch);
 	const fork = head && base && await mergeBase(ctx.git, base, head.sha);
-	return head && fork ? reviewOf(ctx, head, fork) : undefined;
+	return head && base && fork ? reviewOf(ctx, head, base, fork) : undefined;
 }
 
 const NO_COMMITS = (view: string) => [message(`${view}/no-head`, 'No commits yet', { icon: 'info' })];
@@ -87,20 +103,30 @@ export async function branchRoots(ctx: RootContext): Promise<Node[]> {
 	} else if (!fork) {
 		nodes.push(message('branch/unrelated', `No common ancestor with ${base}`, { icon: 'warning' }));
 	} else {
-		const review = (await reviewOf(ctx, head, fork))?.state;
+		const review = (await reviewOf(ctx, head, base, fork))?.state;
 		const from = review?.base;
-		nodes.push(from ? {
+		const below = review?.stackedOn;
+		nodes.push(from && below ? {
+			kind: 'comparison', id: 'branch/base', git, root, icon: 'git-merge', expanded: true, scope: true,
+			label: `${head.name} ↔ ${below}`,
+			description: `merge base ${short(from.sha)}${uncommitted}`,
+			tooltip: `Everything ${head.name} changed since it forked from ${below}, the branch below it in the stack (at ${short(from.sha)}).\nThe ${review.folded.size === 1 ? 'commit' : `${review.folded.size} commits`} of the stack below, since ${base}, are left out: Reset Review Base to Merge Base brings them in.`,
+			contextValue: 'betterdiff.comparison.reviewBase',
+			cmp: { base: from.sha, head: head.head, baseLabel: `${below} @ ${short(from.sha)}`, headLabel: head.headLabel },
+		} : from ? {
 			kind: 'comparison', id: 'branch/base', git, root, icon: 'git-merge', expanded: true, scope: true,
 			label: `${head.name} ↔ review base`,
 			description: `${short(from.sha)} · ${review.folded.size} of ${review.commits.length} commits folded${uncommitted}`,
 			tooltip: `What ${head.name} changed since the review base (${short(from.sha)} ${from.subject}).\nThe ${review.folded.size === 1 ? 'commit' : `${review.folded.size} commits`} up to it since ${base} are left out.`,
-			contextValue: 'betterdiff.comparison.reviewBase',
+			contextValue: review.below ? 'betterdiff.comparison.reviewBase.stacked' : 'betterdiff.comparison.reviewBase',
 			cmp: { base: from.sha, head: head.head, baseLabel: `review base ${short(from.sha)}`, headLabel: head.headLabel },
 		} : {
 			kind: 'comparison', id: 'branch/base', git, root, icon: 'git-merge', expanded: true, scope: true,
 			label: `${head.name} ↔ ${base}`,
 			description: `merge base ${short(fork)}${uncommitted}`,
 			tooltip: `Everything ${head.name} changed since it forked from ${base} (at ${short(fork)})`,
+			// what the context menu offers: back to the branch below, when the base was moved off it
+			contextValue: review?.below ? 'betterdiff.comparison.stacked' : undefined,
 			cmp: { base: fork, head: head.head, baseLabel: `${base} @ ${short(fork)}`, headLabel: head.headLabel },
 		});
 	}
@@ -182,6 +208,8 @@ export interface ReviewDivider {
 	label: string;
 	/** moved off the merge base */
 	set: boolean;
+	/** the branch below in the stack, when the base isn't following it: it can be put back there */
+	below?: string;
 	/** the reviewed commits right above it, which it can take in */
 	fold?: { sha: string; count: number };
 }
@@ -229,7 +257,7 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 	if (!base || !fork) {
 		return { rows: [], colors, empty: NO_BASE('commits') };
 	}
-	const review = (await reviewOf(ctx, head, fork))?.state;
+	const review = (await reviewOf(ctx, head, base, fork))?.state;
 	const trunk = await trunkName(git, base);
 
 	const badges = new Map<string, GraphBadge[]>();
@@ -292,8 +320,10 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 	const steps = rows.some((r) => !r.boundary);
 	const divider: ReviewDivider | undefined = review && review.commits.length > 0 ? {
 		before: review.base?.sha ?? rows.find((r) => r.boundary)?.sha,
-		label: review.base ? `Review base ${short(review.base.sha)} · ${review.folded.size} folded` : `Review base: merge base with ${base}`,
+		label: review.stackedOn ? `Review base: ${review.stackedOn}, the branch below`
+			: review.base ? `Review base ${short(review.base.sha)} · ${review.folded.size} folded` : `Review base: merge base with ${base}`,
 		set: review.base !== undefined,
+		below: review.stackedOn ? undefined : review.below,
 		fold: review.fold && { sha: review.fold.to.sha, count: review.fold.count },
 	} : undefined;
 	return { rows, colors, divider, empty: steps ? undefined : [message('commits/empty', `No commits since ${base}`, { icon: 'info' })] };

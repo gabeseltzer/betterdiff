@@ -1,5 +1,5 @@
-// Saving an edit made to a file as it is at a commit: into that commit, into a fixup commit right
-// above it, or into the file on disk. No vscode import.
+// Saving an edit made to a file as it is at a commit: into a commit, into a fixup commit right
+// above it or on top of what is checked out, or into the file on disk. No vscode import.
 //
 // The commits are written with plumbing, in the object database alone: the commit (or its
 // fixup), then each later commit replayed onto it. Only when all of them are there does the
@@ -8,11 +8,27 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { blameLines } from '../review/state';
 import { type Git, tryRun } from './exec';
 import { fileAt, replayedTree, resolve, short } from './model';
 
 /** Something the user is told as it is: why an edit can't be saved. */
 export class EditError extends Error { }
+
+/** A file as it is at the commit `rev`, with `text` typed in its place. */
+export interface Edit {
+	rev: string;
+	/** relative to the repository root */
+	file: string;
+	text: string;
+}
+
+/**
+ * Where an edit is committed: into the commit (`amend`), into a `fixup!` commit right above it
+ * (`fixup`), or into a `fixup!` commit on top of what is checked out (`fixupTip`), which
+ * rewrites nothing.
+ */
+export type How = 'amend' | 'fixup' | 'fixupTip';
 
 export interface CommitTarget {
 	sha: string;
@@ -20,6 +36,8 @@ export interface CommitTarget {
 	subject: string;
 	/** the commits between it and HEAD, which a change to it rewrites */
 	later: number;
+	/** what a remote has already: rewriting those takes a force push */
+	pushed: { self: boolean; later: number };
 }
 
 const count = async (git: Git, ...args: string[]) => Number((await tryRun(git, ['rev-list', '--count', ...args]))?.trim() ?? 0);
@@ -51,7 +69,39 @@ export async function commitTarget(git: Git, rev: string): Promise<CommitTarget 
 		}
 	}
 	const subject = (await tryRun(git, ['log', '-1', '--format=%s', sha]))?.trim() ?? '';
-	return { sha, short: short(sha), subject, later: await count(git, `${sha}..${head}`) };
+	const later = await count(git, `${sha}..${head}`);
+	// the history is a line: what no remote has is the newest of it
+	const [selfLocal, laterLocal] = await Promise.all([count(git, '--max-count=1', sha, '--not', '--remotes'), count(git, `${sha}..${head}`, '--not', '--remotes')]);
+	return { sha, short: short(sha), subject, later, pushed: { self: selfLocal === 0, later: later - laterLocal } };
+}
+
+/**
+ * The commits of `base..rev` that wrote the lines an edit changed: those it replaced or
+ * deleted, and the two it put lines between. Empty when `base` is no commit, or the lines are
+ * older than it.
+ */
+export async function writersOf(git: Git, base: string, edit: Edit): Promise<string[]> {
+	const file = edit.file.replace(/\\/g, '/');
+	const [from, was] = await Promise.all([resolve(git, base), tryRun(git, ['rev-parse', '--verify', '--quiet', `${edit.rev}:${file}`])]);
+	if (!from || !was) {
+		return [];
+	}
+	const now = (await git.run(['hash-object', '-w', '--no-filters', '--stdin'], undefined, { input: edit.text })).trim();
+	const diff = await tryRun(git, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', was.trim(), now]) ?? '';
+	const wrote = await blameLines(git, from, edit.rev, file);
+	const writers = new Set<string>();
+	for (const [, start, length] of diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+/gm)) {
+		const first = Number(start);
+		const n = length === undefined ? 1 : Number(length);
+		// nothing deleted: the lines went in after `first`
+		for (let line = first; line < first + Math.max(n, 1) + (n === 0 ? 1 : 0); line++) {
+			const sha = wrote.get(line);
+			if (sha) {
+				writers.add(sha);
+			}
+		}
+	}
+	return [...writers];
 }
 
 interface RawCommit {
@@ -73,6 +123,21 @@ async function readCommit(git: Git, sha: string): Promise<RawCommit> {
 	};
 }
 
+/** `theirs` and `ours` merged over `base`, with conflict markers where they collide. */
+async function mergeText(git: Git, ours: string, base: string, theirs: string, labels: [string, string, string]): Promise<{ text: string; conflicts: number }> {
+	const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'betterdiff-merge-'));
+	try {
+		const names = ['ours', 'base', 'theirs'].map((n) => path.join(scratch, n));
+		await Promise.all([ours, base, theirs].map((t, i) => fs.writeFile(names[i], t)));
+		// it exits with the number of conflicts
+		const text = await git.run(['merge-file', '-p', ...labels.flatMap((l) => ['-L', l]), ...names], Array.from({ length: 127 }, (_, i) => i + 1));
+		const marker = new RegExp(`^<<<<<<< ${labels[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\r?$`, 'gm');
+		return { text, conflicts: (text.match(marker) ?? []).length };
+	} finally {
+		await fs.rm(scratch, { recursive: true, force: true });
+	}
+}
+
 export interface Rewrite {
 	/** the commit that has the edit: the amended one, or the fixup */
 	commit: string;
@@ -85,20 +150,35 @@ export interface Rewrite {
 }
 
 /**
- * Makes `file` at the commit `rev` read `text`: in the commit itself (`amend`), or in a
- * `fixup!` commit right above it (`fixup`). The commits after it are replayed on top, and the
- * branch, the index and the working tree move to the result. Undefined when `text` is what the
- * commit has. Throws an EditError, having changed nothing, when a later commit or an uncommitted
- * change conflicts with the edit.
+ * Commits an edit to `target` (the commit the edit was made at, unless another is named: the
+ * one that wrote the lines, say) as `how` says. The edit is carried to the commit that gets it
+ * as a change to what it was made at; the commits after a rewritten one are replayed on top;
+ * and the branch, the index and the working tree move to the result, uncommitted changes
+ * staying. Undefined when there is nothing to change. Throws an EditError, having changed
+ * nothing, when the edit conflicts with a commit on the way or with an uncommitted change.
  */
-export async function rewriteCommit(git: Git, rev: string, file: string, text: string, how: 'amend' | 'fixup'): Promise<Rewrite | undefined> {
-	file = file.replace(/\\/g, '/');
-	const target = await commitTarget(git, rev);
-	if (typeof target === 'string') {
-		throw new EditError(target);
+export async function rewriteCommit(git: Git, edit: Edit, how: How, target = edit.rev): Promise<Rewrite | undefined> {
+	const file = edit.file.replace(/\\/g, '/');
+	const on = await commitTarget(git, target);
+	if (typeof on === 'string') {
+		throw new EditError(on);
 	}
 	const head = (await git.run(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
-	const entry = /^(\d+) blob ([0-9a-f]+)\t/.exec(await tryRun(git, ['--literal-pathspecs', 'ls-tree', '-z', target.sha, '--', file]) ?? '');
+	const made = await resolve(git, edit.rev);
+	// the commit whose tree gets the edit
+	const at = how === 'fixupTip' ? head : on.sha;
+	const entry = /^(\d+) blob ([0-9a-f]+)\t/.exec(await tryRun(git, ['--literal-pathspecs', 'ls-tree', '-z', at, '--', file]) ?? '');
+	let text = edit.text;
+	if (at !== made) {
+		if (!entry) {
+			throw new EditError(`${file} is not in ${short(at)}, which the edit would go to. Nothing was changed.`);
+		}
+		const carried = await mergeText(git, await fileAt(git, at, file), await fileAt(git, edit.rev, file), edit.text, [short(at), short(edit.rev), 'your edit']);
+		if (carried.conflicts) {
+			throw new EditError(`The edit can't be carried from ${short(edit.rev)} to ${short(at)}: ${file} differs between them where it was edited. Nothing was changed.`);
+		}
+		text = carried.text;
+	}
 	// as the editor has it: what the document was read from is the blob, unfiltered
 	const blob = (await git.run(['hash-object', '-w', '--no-filters', '--stdin'], undefined, { input: text })).trim();
 	if (blob === entry?.[2]) {
@@ -110,7 +190,7 @@ export async function rewriteCommit(git: Git, rev: string, file: string, text: s
 	let tree: string;
 	try {
 		const env = { GIT_INDEX_FILE: path.join(scratch, 'index') };
-		await git.run(['read-tree', target.sha], undefined, { env });
+		await git.run(['read-tree', at], undefined, { env });
 		await git.run(['update-index', '--add', '--cacheinfo', `${entry?.[1] ?? '100644'},${blob},${file}`], undefined, { env });
 		tree = (await git.run(['write-tree'], undefined, { env })).trim();
 	} finally {
@@ -125,17 +205,17 @@ export async function rewriteCommit(git: Git, rev: string, file: string, text: s
 
 	let commit: string;
 	if (how === 'amend') {
-		const was = await readCommit(git, target.sha);
+		const was = await readCommit(git, on.sha);
 		commit = await commitTree(tree, was.parents, was.message, was.author);
 	} else {
 		// a fixup of a fixup is a fixup of the same commit
-		const subject = /^(fixup|squash|amend)! /.test(target.subject) ? target.subject : `fixup! ${target.subject}`;
-		commit = await commitTree(tree, [target.sha], subject + '\n');
+		const subject = /^(fixup|squash|amend)! /.test(on.subject) ? on.subject : `fixup! ${on.subject}`;
+		commit = await commitTree(tree, [at], subject + '\n');
 	}
 
 	// each later commit again, on top
-	const later = (await git.run(['rev-list', '--reverse', '--topo-order', `${target.sha}..${head}`])).split('\n').filter(Boolean);
-	const moved = new Map([[target.sha, commit]]);
+	const later = how === 'fixupTip' ? [] : (await git.run(['rev-list', '--reverse', '--topo-order', `${on.sha}..${head}`])).split('\n').filter(Boolean);
+	const moved = new Map(how === 'fixupTip' ? [] : [[on.sha, commit]]);
 	let tip = commit;
 	for (const sha of later) {
 		const was = await readCommit(git, sha);
@@ -151,36 +231,73 @@ export async function rewriteCommit(git: Git, rev: string, file: string, text: s
 		moved.set(sha, tip);
 	}
 
-	// The index and the working tree first, as a checkout would: it refuses, having touched
-	// nothing, when a file that changes has uncommitted changes.
-	await tryRun(git, ['update-index', '-q', '--refresh']);
-	try {
-		await git.run(['read-tree', '-m', '-u', head, tip]);
-	} catch (e) {
-		throw new EditError(`The working tree has uncommitted changes in the way (${file}, most likely): commit or stash them first. Nothing was changed.\n${e instanceof Error ? e.message : String(e)}`);
-	}
-	const reason = `betterdiff: ${how} ${target.short}`;
-	try {
-		await git.run(['update-ref', '-m', reason, 'HEAD', tip, head]);
-	} catch (e) {
-		await tryRun(git, ['read-tree', '-m', '-u', tip, head]);
-		throw e;
-	}
+	const reason = `betterdiff: ${how} ${on.short}`;
+	await checkOut(git, head, tip, reason);
 
 	const branches: string[] = [];
-	if ((await tryRun(git, ['config', '--get', '--type=bool', 'rebase.updateRefs']))?.trim() === 'true') {
+	if (moved.size && (await tryRun(git, ['config', '--get', '--type=bool', 'rebase.updateRefs']))?.trim() === 'true') {
 		const current = (await tryRun(git, ['symbolic-ref', '--quiet', 'HEAD']))?.trim();
 		const refs = await tryRun(git, ['for-each-ref', '--format=%(refname)%09%(objectname)%09%(worktreepath)', 'refs/heads']) ?? '';
 		for (const line of refs.split('\n').filter(Boolean)) {
-			const [ref, at, worktree] = line.split('\t');
-			const to = moved.get(at);
+			const [ref, was, worktree] = line.split('\t');
+			const to = moved.get(was);
 			// one checked out in another worktree stays: its files would no longer be its commit's
-			if (to && ref !== current && !worktree && await tryRun(git, ['update-ref', '-m', reason, ref, to, at]) !== undefined) {
+			if (to && ref !== current && !worktree && await tryRun(git, ['update-ref', '-m', reason, ref, to, was]) !== undefined) {
 				branches.push(ref.replace(/^refs\/heads\//, ''));
 			}
 		}
 	}
 	return { commit, head: tip, replayed: later.length, branches };
+}
+
+/**
+ * Moves what is checked out from `head` to `tip`: the index, the working tree, then the
+ * branch. A file that changes between the two and has uncommitted changes keeps them, merged
+ * over what it becomes; when they conflict, or are staged, nothing is touched.
+ */
+async function checkOut(git: Git, head: string, tip: string, reason: string): Promise<void> {
+	await tryRun(git, ['update-index', '-q', '--refresh']);
+	const changing = (await git.run(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', '-z', head, tip, '--'])).split('\0').filter(Boolean);
+	const status = changing.length ? await git.run(['-c', 'core.quotePath=false', '--literal-pathspecs', 'status', '--porcelain', '--no-renames', '-z', '--', ...changing]) : '';
+	const merged = new Map<string, string>();
+	for (const line of status.split('\0').filter(Boolean)) {
+		const file = line.slice(3);
+		if (line[0] !== ' ' || line[1] !== 'M') {
+			throw new EditError(`${file} has staged or unmerged changes in the way: commit or unstage them first. Nothing was changed.`);
+		}
+		const kept = await mergeIntoWorkingTree(git, head, file, await fileAt(git, tip, file), 'the edit');
+		if (kept.conflicts) {
+			throw new EditError(`The uncommitted changes to ${file} conflict with the edit: commit or stash them first. Nothing was changed.`);
+		}
+		merged.set(file, kept.text);
+	}
+	const clean = changing.filter((f) => !merged.has(f));
+	// The index alone when there are uncommitted changes to keep (-i: the files are not looked
+	// at), and the other files from it; else index and files together, as a checkout would.
+	const forward = async (from: string, to: string) => {
+		if (merged.size === 0) {
+			await git.run(['read-tree', '-m', '-u', from, to]);
+			return;
+		}
+		await git.run(['read-tree', '-m', '-i', from, to]);
+		if (clean.length) {
+			await git.run(['--literal-pathspecs', 'checkout-index', '-f', '-u', '--', ...clean]);
+		}
+	};
+	try {
+		await forward(head, tip);
+	} catch (e) {
+		throw new EditError(`The working tree couldn't follow: commit or stash what is uncommitted first. Nothing was changed.\n${e instanceof Error ? e.message : String(e)}`);
+	}
+	try {
+		await git.run(['update-ref', '-m', reason, 'HEAD', tip, head]);
+	} catch (e) {
+		await forward(tip, head).catch(() => { });
+		throw e;
+	}
+	for (const [file, text] of merged) {
+		await fs.writeFile(path.join(git.cwd, file), text);
+	}
 }
 
 const isCrlf = (text: string) => text.includes('\r\n');
@@ -201,7 +318,7 @@ export interface WorkingTreeMerge {
  * the two over the commit's file, so what changed on disk since that commit stays. Nothing is
  * written. The result has the line endings the file on disk has.
  */
-export async function mergeIntoWorkingTree(git: Git, rev: string, file: string, text: string): Promise<WorkingTreeMerge> {
+export async function mergeIntoWorkingTree(git: Git, rev: string, file: string, text: string, label = 'your edit'): Promise<WorkingTreeMerge> {
 	let ours: string;
 	try {
 		ours = await fs.readFile(path.join(git.cwd, file), 'utf8');
@@ -220,14 +337,6 @@ export async function mergeIntoWorkingTree(git: Git, rev: string, file: string, 
 	if (mine === base) {
 		return { text: onDisk(text), conflicts: 0, ours, base };
 	}
-	const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'betterdiff-merge-'));
-	try {
-		const names = ['ours', 'base', 'theirs'].map((n) => path.join(scratch, n));
-		await Promise.all([mine, base, text].map((t, i) => fs.writeFile(names[i], t)));
-		// it exits with the number of conflicts
-		const merged = await git.run(['merge-file', '-p', '-L', 'working tree', '-L', short(rev), '-L', 'your edit', ...names], Array.from({ length: 127 }, (_, i) => i + 1));
-		return { text: onDisk(merged), conflicts: (merged.match(/^<<<<<<< working tree\r?$/gm) ?? []).length, ours, base };
-	} finally {
-		await fs.rm(scratch, { recursive: true, force: true });
-	}
+	const merged = await mergeText(git, mine, base, text, ['working tree', short(rev), label]);
+	return { text: onDisk(merged.text), conflicts: merged.conflicts, ours, base };
 }

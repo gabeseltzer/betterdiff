@@ -9,11 +9,17 @@ export interface Memento {
 export interface ReviewData {
 	/** reviewed commits by patch id, so a rebase keeps them; the subject tells an amended one */
 	reviewed: Record<string, { subject: string; /** the commit as it was reviewed */ sha?: string }>;
-	/** the commit the branch comparison starts from, in place of the merge base */
-	base?: { sha: string; patchId: string };
+	/**
+	 * The commit the branch comparison starts from, or MERGE_BASE for the merge base with the base
+	 * branch. Not set: the tip of the branch below in the stack, and the merge base without one.
+	 */
+	base?: { sha: string; patchId: string } | typeof MERGE_BASE;
 	/** viewed files: scope (a comparison's id, or `commit:<patch id>`) → path → what was viewed */
 	viewed: Record<string, Record<string, string>>;
 }
+
+/** The review base was put back at the merge base: it doesn't follow the stack. */
+export const MERGE_BASE = 'merge-base';
 
 const empty = (): ReviewData => ({ reviewed: {}, viewed: {} });
 

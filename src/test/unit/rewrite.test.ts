@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { gitRunner } from '../../git/exec';
-import { EditError, commitTarget, mergeIntoWorkingTree, rewriteCommit } from '../../git/rewrite';
+import { EditError, type How, commitTarget, mergeIntoWorkingTree, rewriteCommit as rewrite, writersOf } from '../../git/rewrite';
 import { TestRepo, lines } from '../repo';
 
 suite('saving an edit of a commit\'s file', function () {
@@ -12,6 +12,7 @@ suite('saving an edit of a commit\'s file', function () {
 	let first: string;
 	let second: string;
 	let third: string;
+	const rewriteCommit = (g: typeof git, rev: string, file: string, text: string, how: How, target?: string) => rewrite(g, { rev, file, text }, how, target);
 	const subjects = () => repo.git('log', '--format=%s', '--reverse').split('\n');
 	const read = (file: string) => fs.readFileSync(path.join(repo.dir, file), 'utf8');
 
@@ -79,15 +80,73 @@ suite('saving an edit of a commit\'s file', function () {
 		assert.equal(repo.git('rev-parse', 'HEAD'), third);
 		assert.equal(repo.git('status', '--porcelain'), '');
 
+		// uncommitted changes where the edit is, or staged ones in the file
+		const edited = lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven');
+		repo.write({ 'f.ts': 'nil\n' + read('f.ts') });
+		await assert.rejects(rewriteCommit(git, first, 'f.ts', edited, 'fixup'), (e: unknown) => e instanceof EditError && /uncommitted changes to f\.ts conflict/.test(e.message));
+		repo.write({ 'f.ts': read('f.ts').slice(4) + 'staged\n' });
+		repo.git('add', 'f.ts');
+		await assert.rejects(rewriteCommit(git, first, 'f.ts', edited, 'fixup'), (e: unknown) => e instanceof EditError && /staged/.test(e.message));
+		assert.equal(repo.git('rev-parse', 'HEAD'), third);
+		assert.ok(read('f.ts').endsWith('staged\n'));
+		assert.equal(repo.git('status', '--porcelain'), 'M  f.ts');
+	});
+
+	test('uncommitted changes stay: in the edited file merged over the edit, in others as they are', async () => {
 		repo.write({ 'f.ts': read('f.ts') + 'uncommitted\n', 'g.ts': lines('g', 'second', 'staged') });
 		repo.git('add', 'g.ts');
-		await assert.rejects(rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'fixup'), (e: unknown) => e instanceof EditError && /uncommitted changes/.test(e.message));
-		assert.equal(repo.git('rev-parse', 'HEAD'), third);
-		assert.ok(read('f.ts').endsWith('uncommitted\n'));
-		// changes to other files, staged or not, are not in the way
-		repo.write({ 'f.ts': lines('one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven') });
-		assert.ok(await rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'fixup'));
-		assert.equal(repo.git('status', '--porcelain'), 'M  g.ts');
+		const done = await rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'amend');
+		assert.ok(done);
+		assert.equal(repo.git('show', 'HEAD:f.ts') + '\n', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven'));
+		assert.equal(read('f.ts'), lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven', 'uncommitted'));
+		assert.equal(repo.git('status', '--porcelain'), 'M f.ts\nM  g.ts');
+		assert.equal(repo.git('diff', '--stat').includes('1 insertion(+)'), true);
+	});
+
+	test('a fixup at the tip rewrites nothing: the edit is carried to what is checked out', async () => {
+		const done = await rewriteCommit(git, first, 'f.ts', lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six', 'seven'), 'fixupTip');
+		assert.ok(done);
+		assert.deepEqual(subjects(), ['base', 'first', 'second', 'third', 'fixup! first']);
+		assert.equal(repo.git('rev-parse', 'HEAD~1'), third);
+		assert.deepEqual([done.replayed, done.commit], [0, done.head]);
+		assert.equal(read('f.ts'), lines('zero', 'one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven'));
+		assert.equal(repo.git('status', '--porcelain'), '');
+		// where the tip has other lines than the commit had, it can't be carried
+		await assert.rejects(rewriteCommit(git, first, 'f.ts', lines('one', 'two, first', 'three', 'four', 'five', 'six, edited', 'seven'), 'fixupTip'), (e: unknown) => e instanceof EditError && /can't be carried/.test(e.message));
+		assert.equal(repo.git('rev-parse', 'HEAD'), done.head);
+	});
+
+	test('an edit of the tip goes to the commit that wrote the lines it changed', async () => {
+		const base = repo.git('rev-parse', `${first}~1`);
+		const tipText = read('f.ts');
+		const edit = (text: string) => ({ rev: third, file: 'f.ts', text });
+		// a line `first` wrote, one `third` wrote, a line older than the range, and lines put between two commits' lines
+		assert.deepEqual(await writersOf(git, base, edit(tipText.replace('two, first', 'two, edited'))), [first]);
+		assert.deepEqual(await writersOf(git, base, edit(tipText.replace('six, third\n', ''))), [third]);
+		assert.deepEqual(await writersOf(git, base, edit(tipText.replace('four', 'four, edited'))), []);
+		assert.deepEqual(await writersOf(git, base, edit(tipText.replace('two, first', 'two, edited').replace('six, third', 'six, edited'))), [first, third]);
+		assert.deepEqual(await writersOf(git, base, edit(tipText.replace('one\n', 'one\none and a half\n'))), [first]);
+
+		const done = await rewriteCommit(git, third, 'f.ts', tipText.replace('two, first', 'two, edited'), 'amend', first);
+		assert.ok(done);
+		assert.deepEqual(subjects(), ['base', 'first', 'second', 'third']);
+		assert.equal(repo.git('show', 'HEAD~2:f.ts') + '\n', lines('one', 'two, edited', 'three', 'four', 'five', 'six', 'seven'));
+		assert.equal(read('f.ts'), lines('one', 'two, edited', 'three', 'four', 'five', 'six, third', 'seven'));
+	});
+
+	test('what a remote has of the commits a change rewrites is counted', async () => {
+		const origin = new TestRepo('betterdiff-origin-');
+		try {
+			repo.git('remote', 'add', 'origin', origin.dir);
+			repo.git('push', '-q', 'origin', `${second}:refs/heads/pushed`);
+			repo.git('fetch', '-q', 'origin');
+			const pushed = async (rev: string) => (await commitTarget(git, rev) as { pushed: unknown }).pushed;
+			assert.deepEqual(await pushed(first), { self: true, later: 1 });
+			assert.deepEqual(await pushed(second), { self: true, later: 0 });
+			assert.deepEqual(await pushed(third), { self: false, later: 0 });
+		} finally {
+			origin.dispose();
+		}
 	});
 
 	test('a commit of another branch, or one under a merge, can\'t be committed to', async () => {

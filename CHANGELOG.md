@@ -7,9 +7,15 @@
 
 - The right side of a diff of commits can be edited. Saving asks where the edit goes: the file on
   disk (merged with what changed there since the commit; a conflict opens in the merge editor), a
-  fixup commit right above the commit that is open, or that commit itself, with the commits after
-  it replayed on top. `betterdiff.edit.saveTo` picks one without asking; `betterdiff.edit.enabled`
-  turns editing off.
+  fixup commit at the tip (nothing is rewritten) or right above the commit, or the commit itself,
+  with the commits after it replayed on top. In the diff of a whole branch, the commit that wrote
+  the lines you changed is offered. Rewriting commits a remote already has is pointed out, and
+  uncommitted changes stay. `betterdiff.edit.saveTo` picks one without asking;
+  `betterdiff.edit.enabled` turns editing off.
+- A branch stacked on another starts its Branch view comparison (the review base) at the tip of
+  the branch below, not at the merge base of the whole stack. A review base already set on the
+  branch is kept; Reset Review Base to Merge Base brings the whole stack in, and stays, until
+  Reset Review Base to the Branch Below.
 
 ## 0.1.3
 

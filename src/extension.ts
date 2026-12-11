@@ -438,6 +438,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			}
 		}),
 		vscode.commands.registerCommand('betterdiff.review.resetBase', () => review.resetBase()),
+		vscode.commands.registerCommand('betterdiff.review.followStack', async () => {
+			if (await review.canFollowStack()) {
+				await review.resetBase('default');
+			} else {
+				const state = (await review.current())?.state;
+				vscode.window.setStatusBarMessage(state?.stackedOn ? `The review base is already at ${state.stackedOn}, the branch below` : 'No branch below this one in a stack', 3000);
+			}
+		}),
 		vscode.commands.registerCommand('betterdiff.review.showAmended', onCommit(showAmended)),
 		vscode.commands.registerCommand('betterdiff.review.clearPick', () => pick(undefined)),
 		vscode.commands.registerCommand('betterdiff.toggleFileLayout', () => toggle('fileLayout', ['tree', 'list'])),

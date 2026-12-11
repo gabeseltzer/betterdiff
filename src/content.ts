@@ -26,6 +26,8 @@ interface Query {
 export interface SavedEdit {
 	root: string;
 	rev: string;
+	/** the other side of the diff it was edited in */
+	vs?: string;
 	/** relative to the root */
 	path: string;
 	text: string;
@@ -158,7 +160,7 @@ export class ContentProvider implements vscode.FileSystemProvider {
 		if (!q.edit || !q.root || !q.rev || !this.save) {
 			throw vscode.FileSystemError.NoPermissions(uri);
 		}
-		await this.save(uri, { root: q.root, rev: q.rev, path: uri.path.slice(1), text: decoder.decode(content) });
+		await this.save(uri, { root: q.root, rev: q.rev, vs: q.vs, path: uri.path.slice(1), text: decoder.decode(content) });
 	}
 
 	delete(): never {

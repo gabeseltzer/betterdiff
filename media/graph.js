@@ -164,7 +164,7 @@
 		const div = el('div', `row divider${divider.set ? ' set' : ''}`);
 		div.tabIndex = -1;
 		div.title = 'The Branch view compares from here. Right-click a commit to move it.';
-		div.dataset.vscodeContext = JSON.stringify({ webviewSection: 'reviewBase', betterdiffBaseSet: divider.set, betterdiffFoldable: Boolean(divider.fold) });
+		div.dataset.vscodeContext = JSON.stringify({ webviewSection: 'reviewBase', betterdiffBaseSet: divider.set, betterdiffStacked: divider.stacked, betterdiffFoldable: Boolean(divider.fold) });
 		div.append(noCheckbox(), above ? lanesBelow(above) : canvas(0), flag(), el('span', 'subject', divider.label), el('span', 'desc', ''));
 		if (divider.fold) {
 			const fold = el('button', 'fold', `Fold ${divider.fold.count} reviewed`);

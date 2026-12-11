@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import type { Git } from '../git/exec';
 import { type Commit, type Comparison, type FileChange, WORKING_TREE, changedNames, commitsBetween, resolve } from '../git/model';
-import type { ReviewData } from './store';
+import { MERGE_BASE, type ReviewData } from './store';
 
 /**
  * What a diff changes, whatever its line numbers and whitespace: the same for a commit before and
@@ -124,14 +124,29 @@ export interface ReviewState {
 	amendedFrom: Map<string, string>;
 	/** where the branch comparison starts, when that isn't the fork point */
 	base?: Commit;
+	/** the branch below in the stack, when the base is where it ends: the default, not one that was set */
+	stackedOn?: string;
+	/** the branch below in the stack, wherever the base is: the base can be put back where it ends */
+	below?: string;
 	/** the base and everything below it */
 	folded: Set<string>;
 	/** the reviewed commits right above the base: `to` is the topmost */
 	fold?: { to: Commit; count: number };
 }
 
-/** The review of `fork..head`, with the base found again by patch id after a rebase. */
-export async function reviewState(git: Git, data: ReviewData, fork: string, head: string): Promise<ReviewState> {
+/** Where the branch below in the stack ends: its merge base with the branch reviewed. */
+export interface StackedBase {
+	sha: string;
+	/** the branch below */
+	parent: string;
+}
+
+/**
+ * The review of `fork..head`, with the base found again by patch id after a rebase. With no base
+ * set (or the one set gone), it is where the branch below in the stack ends, when `stacked` finds one.
+ * (It is asked either way: the review says whether there is a branch below to go back to.)
+ */
+export async function reviewState(git: Git, data: ReviewData, fork: string, head: string, stacked?: () => Promise<StackedBase | undefined>): Promise<ReviewState> {
 	const commits = await commitsBetween(git, fork, head);
 	const ids = await patchIdsOf(git, commits);
 	const patchIdsBySha = new Map(commits.map((c, i) => [c.sha, ids[i]]));
@@ -146,11 +161,20 @@ export async function reviewState(git: Git, data: ReviewData, fork: string, head
 	}));
 
 	let at = -1;
-	if (data.base) {
-		at = commits.findIndex((c) => c.sha === data.base!.sha);
+	let stackedOn: string | undefined;
+	const set = data.base;
+	if (set && set !== MERGE_BASE) {
+		at = commits.findIndex((c) => c.sha === set.sha);
 		if (at === -1) {
-			at = ids.lastIndexOf(data.base.patchId);
+			at = ids.lastIndexOf(set.patchId);
 		}
+	}
+	const stack = await stacked?.();
+	const stackAt = stack ? commits.findIndex((c) => c.sha === stack.sha) : -1;
+	const below = stackAt === -1 ? undefined : stack?.parent;
+	if (at === -1 && set !== MERGE_BASE && below) {
+		at = stackAt;
+		stackedOn = below;
 	}
 	const base = at === -1 ? undefined : commits[at];
 	const folded = new Set(base ? [base.sha, ...(await commitsBetween(git, fork, base.sha)).map((c) => c.sha)] : []);
@@ -159,7 +183,7 @@ export async function reviewState(git: Git, data: ReviewData, fork: string, head
 		top++;
 	}
 	return {
-		commits, patchIds: patchIdsBySha, reviewed, amended, amendedFrom, base, folded,
+		commits, patchIds: patchIdsBySha, reviewed, amended, amendedFrom, base, stackedOn, below, folded,
 		fold: top > at ? { to: commits[top], count: top - at } : undefined,
 	};
 }

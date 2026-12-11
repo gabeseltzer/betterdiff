@@ -225,6 +225,12 @@
 				"icon": "$(discard)"
 			},
 			{
+				"command": "betterdiff.review.followStack",
+				"title": "Reset Review Base to the Branch Below",
+				"category": "Better Diff",
+				"icon": "$(layers)"
+			},
+			{
 				"command": "betterdiff.review.clearPick",
 				"title": "Show All Files (Stop Following the Open Commit)",
 				"category": "Better Diff",
@@ -472,13 +478,18 @@
 				},
 				{
 					"command": "betterdiff.review.resetBase",
-					"when": "view == betterdiff.branch && viewItem == betterdiff.comparison.reviewBase",
+					"when": "view == betterdiff.branch && viewItem =~ /^betterdiff\\.comparison\\.reviewBase/",
 					"group": "inline"
 				},
 				{
 					"command": "betterdiff.review.resetBase",
-					"when": "view == betterdiff.branch && viewItem == betterdiff.comparison.reviewBase",
+					"when": "view == betterdiff.branch && viewItem =~ /^betterdiff\\.comparison\\.reviewBase/",
 					"group": "1_review@1"
+				},
+				{
+					"command": "betterdiff.review.followStack",
+					"when": "view == betterdiff.branch && viewItem =~ /^betterdiff\\.comparison\\..*stacked$/",
+					"group": "1_review@2"
 				},
 				{
 					"command": "betterdiff.worktree.openInNewWindow",
@@ -546,6 +557,11 @@
 					"command": "betterdiff.review.resetBase",
 					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'reviewBase' && betterdiffBaseSet",
 					"group": "0_review@2"
+				},
+				{
+					"command": "betterdiff.review.followStack",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'reviewBase' && betterdiffStacked",
+					"group": "0_review@3"
 				},
 				{
 					"command": "betterdiff.checkoutBranch",
@@ -794,17 +810,19 @@
 					"enum": [
 						"ask",
 						"workingTree",
+						"fixupTip",
 						"fixup",
 						"amend"
 					],
 					"enumDescriptions": [
 						"Ask on each save.",
 						"The file on disk: the edit is merged with what changed there since the commit. A conflict opens in the merge editor.",
-						"A `fixup!` commit right above the commit that is open, with the commits after it replayed on top.",
-						"The commit that is open itself, with the commits after it replayed on top."
+						"A `fixup!` commit on top of what is checked out: no commit is rewritten, and `git rebase --autosquash` folds it in.",
+						"A `fixup!` commit right above the commit, with the commits after it replayed on top.",
+						"The commit itself, with the commits after it replayed on top."
 					],
 					"default": "ask",
-					"markdownDescription": "Where a save of an edited file of a commit goes. Committing takes a commit in the history of what is checked out, with no merge after it; nothing changes when a later commit or an uncommitted change conflicts with the edit. With auto save on, pick one: auto save doesn't ask."
+					"markdownDescription": "Where a save of an edited file of a commit goes. The commit is the one that wrote the lines the edit changed when that is one commit of the comparison, else the one open in the diff. Committing takes a commit in the history of what is checked out, with no merge after it; nothing changes when a commit on the way conflicts with the edit. Uncommitted changes stay. With auto save on, pick one: auto save doesn't ask."
 				}
 			}
 		}

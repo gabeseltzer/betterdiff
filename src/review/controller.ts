@@ -4,7 +4,7 @@ import { type Commit, type FileChange, type Comparison, WORKING_TREE, changedFil
 import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type FileNode } from '../views/nodes';
 import { type BranchReview, type RootContext, currentReview } from '../views/roots';
 import { fingerprint, fingerprints, patchId, pathsOf } from './state';
-import type { ReviewData, ReviewStore } from './store';
+import { MERGE_BASE, type ReviewData, type ReviewStore } from './store';
 
 type Owner = ComparisonNode | CommitNode;
 
@@ -81,11 +81,26 @@ export class ReviewController {
 		return to !== undefined;
 	}
 
-	async resetBase(): Promise<void> {
+	/**
+	 * Puts the base back at the merge base with the base branch, where it stays; or, with
+	 * `default`, where a branch nobody set a base on has it: for a stacked branch, the tip of the
+	 * branch below.
+	 */
+	/** The branch below in the stack, when the base isn't following it: `resetBase('default')` would. */
+	async canFollowStack(): Promise<string | undefined> {
+		const state = (await this.current())?.state;
+		return state?.stackedOn ? undefined : state?.below;
+	}
+
+	async resetBase(to: 'merge-base' | 'default' = 'merge-base'): Promise<void> {
 		const at = await this.current();
 		if (at) {
 			await this.store.update(at.root, at.key, (data) => {
-				delete data.base;
+				if (to === 'default') {
+					delete data.base;
+				} else {
+					data.base = MERGE_BASE;
+				}
 			});
 		}
 	}

@@ -11,7 +11,9 @@ side-by-side diff editor.
 **Branch**
 
 - `my-branch ↔ origin/master`: everything the branch changed since its merge base with the base
-  branch.
+  branch. A branch stacked on another starts where that one ends instead (`my-branch ↔
+  branch-below`), so it shows its own changes and not the whole stack's; see the review base
+  under Reviewing to start it anywhere else.
 - `my-branch ↔ origin/my-branch`: what differs from the same branch on the remote, with how many
   commits there are to push and to pull.
 - `my-branch ↔ origin/my-branch rebased` (or `… with origin/master merged`): only after a rebase
@@ -78,10 +80,15 @@ and tick files off in the branch as a whole, independently.
   stays viewed until what its diff shows changes. A commit and its files go together: all its files viewed makes it reviewed, marking it
   reviewed marks its files viewed, and unmarking either unmarks the other.
 - **The review base** is the line across the graph where the Branch view's comparison with the
-  base branch starts; at first, the merge base. When reviewed commits sit right above it, the line
+  base branch starts; at first, the merge base, or for a branch stacked on another, the tip of
+  the branch below (and it follows that branch as it changes). When reviewed commits sit right above it, the line
   offers **Fold n reviewed**: they leave the comparison. **Set Review Base Here** (on the commit
   under the pointer, or in its context menu) puts the line anywhere, reviewed or not;
-  **Reset Review Base to Merge Base** puts it back. Marking a commit reviewed never moves it.
+  **Reset Review Base to Merge Base** puts it at the merge base with the base branch: on a
+  stacked branch, that brings in the whole stack below. Wherever you put it is kept per branch,
+  so it is there again when you come back to the branch. **Reset Review Base to the Branch
+  Below** (the line's and the Branch view comparison's context menu, on a stacked branch) has it
+  follow the branch below again. Marking a commit reviewed never moves it.
 - **Reviewed lines are dimmed.** In a comparison's diff, the lines on the right that reviewed
   commits wrote recede, and so do the lines on the left that they deleted, wherever in the branch
   those commits are (`git blame`, forward and in reverse, says who did what).
@@ -110,17 +117,26 @@ goes:
 - **The working tree**: the edit is merged into the file on disk, over the commit's file as the
   common ancestor, so what changed there since that commit stays. Where the two conflict, the
   file gets conflict markers and opens in the merge editor.
-- **A fixup commit above the commit**: a `fixup! …` commit right after the one that is open, with
-  the commits after it replayed on top. `git rebase --autosquash` folds it in later.
-- **Amend the commit**: the edit goes into the commit that is open, and the commits after it are
-  replayed on top.
+- **A fixup commit at the tip**: a `fixup! …` commit on top of what is checked out, with the edit
+  carried there. No commit is rewritten, so nothing needs a force push; `git rebase --autosquash`
+  folds it in later.
+- **A fixup commit right above the commit**: the same commit right after the one it fixes, with
+  the commits after it replayed on top.
+- **Amend the commit**: the edit goes into the commit, and the commits after it are replayed on
+  top.
 
-For the last two the commit has to be in the history of what is checked out, with no merge commit
-after it. The new commits are written before anything moves: when a later commit conflicts with
-the edit, or the working tree has uncommitted changes to a file that would change, nothing
-changes and the save fails with the reason. Then the branch, the index and the working tree move
-together, and the diff moves on to the commit that has the edit. Other branches that pointed into
-the rewritten commits move along when `rebase.updateRefs` is on, as they do in a rebase.
+Which commit: the one open in the diff. In the diff of a whole branch that is its tip, whichever
+commit a line is from, so there the commit that wrote the lines you changed is offered first
+(when it is one commit; the tip is offered too). A choice that rewrites commits a remote already
+has says so.
+
+To commit, the commit has to be in the history of what is checked out, with no merge commit
+after it. The new commits are written before anything moves: when the edit conflicts with a
+commit on the way, nothing changes and the save fails with the reason. Then the branch, the index
+and the working tree move together, and the diff moves on to the commit that has the edit.
+Uncommitted changes stay: those to the edited file are merged over the edit, and only when they
+conflict with it (or are staged) does the save fail. Other branches that pointed into the
+rewritten commits move along when `rebase.updateRefs` is on, as they do in a rebase.
 
 `betterdiff.edit.saveTo` picks one without asking (auto save needs that: it doesn't ask), and
 `betterdiff.edit.enabled` turns editing off. The left side is always read-only.
@@ -153,7 +169,7 @@ Colors: `betterdiff.movedBackground`, `betterdiff.movedAlternateBackground`,
 | `betterdiff.review.scopeFiles` | `filter` | `filter`, `dim` or `off`: what the Branch view does with the files the open commit didn't change. |
 | `betterdiff.review.dimReviewed` | `true` | Dim the lines reviewed commits wrote. |
 | `betterdiff.edit.enabled` | `true` | The right side of a diff of commits can be edited. |
-| `betterdiff.edit.saveTo` | `ask` | `ask`, `workingTree`, `fixup` or `amend`: where a save of an edited file of a commit goes. |
+| `betterdiff.edit.saveTo` | `ask` | `ask`, `workingTree`, `fixupTip`, `fixup` or `amend`: where a save of an edited file of a commit goes. |
 | `betterdiff.moves.enabled` | `true` | |
 | `betterdiff.moves.minLines` / `minCharacters` / `bridgeLines` | 3 / 20 / 2 | What counts as a moved block. |
 

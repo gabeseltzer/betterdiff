@@ -73,6 +73,10 @@ Decisions:
   the side effect of a checkbox.
 - **Reviewed is kept by patch id** (our own: the changed lines without whitespace, hashed), so it
   survives a rebase. The base is kept by SHA and by patch id, and found again by the latter.
+- **A base that was never set follows the stack**: for a stacked branch it is the merge base with
+  the branch below (the same one its Stack layer diffs from), worked out on every refresh and not
+  stored. Reset stores the merge base with the base branch as a choice of its own, so it doesn't
+  spring back to the branch below.
 - **Viewed is kept with a fingerprint** of the file's diff in that comparison; a commit's files
   need none. Moving the review base changes the diff of the files the folded commits touched, so
   only those are unviewed.

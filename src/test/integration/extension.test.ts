@@ -51,7 +51,7 @@ suite('Better Diff in VS Code', () => {
 	teardown(() => vscode.commands.executeCommand('workbench.action.closeAllEditors'));
 
 	test('the three views list the branch, its stack and its commits', async () => {
-		assert.deepEqual((await api.views.branch.getChildren()).map(label), ['feature-3 ↔ origin/master', 'feature-3 is not on the remote']);
+		assert.deepEqual((await api.views.branch.getChildren()).map(label), ['feature-3 ↔ feature-2', 'feature-3 is not on the remote']);
 		assert.deepEqual((await api.views.stack.getChildren()).map(label).slice(0, 3), ['feature-3', 'feature-2', 'feature-1']);
 		assert.deepEqual((await api.views.commits.getChildren()).map(label), ['one a', 'one b', 'one c', 'two a', 'three a']);
 	});
@@ -154,8 +154,8 @@ suite('Better Diff in VS Code', () => {
 
 	test('the working tree is the right side of the branch comparison, as the real file', async () => {
 		const [base] = await api.views.branch.getChildren();
-		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(base, 'src/b.ts', 'branch'));
-		const diff = await diffNamed('b.ts');
+		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(base, 'src/deep/nested/three.ts', 'branch'));
+		const diff = await diffNamed('three.ts');
 		assert.match(diff.label, /↔ working tree\)$/);
 		assert.equal(diff.modified.scheme, 'file');
 	});
@@ -184,6 +184,9 @@ suite('Better Diff in VS Code', () => {
 		assert.deepEqual([oneA.commit.subject, oneC.commit.subject], ['one a', 'one c']);
 		const branch = async () => (await api.views.branch.getChildren())[0] as ComparisonNode;
 		try {
+			// stacked on feature-2, the branch starts there: the whole stack is asked for
+			await api.review.resetBase();
+			await until('the comparison from the merge base', async () => ((await branch()).label === 'feature-3 ↔ origin/master' ? true : undefined));
 			await vscode.commands.executeCommand('betterdiff.review.toggleReviewed', { sha: oneA.commit.sha });
 			assert.deepEqual([...(await api.review.current())!.state.reviewed], [oneA.commit.sha]);
 
@@ -223,10 +226,10 @@ suite('Better Diff in VS Code', () => {
 			assert.equal((api.views.branch.getTreeItem(again).checkboxState as { state: vscode.TreeItemCheckboxState }).state, vscode.TreeItemCheckboxState.Checked);
 			await api.review.setViewed(again, false);
 		} finally {
-			await api.review.resetBase();
+			await api.review.resetBase('default');
 			await api.review.setReviewed(oneA.commit.sha, false);
 		}
-		assert.equal((await branch()).label, 'feature-3 ↔ origin/master');
+		assert.equal((await branch()).label, 'feature-3 ↔ feature-2');
 	});
 
 	test('worktrees, linked by an absolute or a relative path, are listed and shown in place of the repository', async () => {
@@ -242,10 +245,10 @@ suite('Better Diff in VS Code', () => {
 			// no refresh: .git/worktrees is watched
 			await until('the worktrees', () => api.repositories.entries.length === 3 || undefined);
 			assert.deepEqual(listed(), [[path.basename(root), 'feature-3', false], ['abs', 'feature-1', true], ['rel', 'feature-2', true]]);
-			await shown('feature-3 ↔ origin/master');
+			await shown('feature-3 ↔ feature-2');
 
 			await vscode.commands.executeCommand('betterdiff.selectRepository', api.repositories.entries[2].root);
-			await shown('feature-2 ↔ origin/master');
+			await shown('feature-2 ↔ feature-1');
 			// its own files on disk are the right side
 			fs.writeFileSync(path.join(rel, 'README.md'), lines('# test', '', 'one', 'in the relative worktree'));
 			await api.refresh();
