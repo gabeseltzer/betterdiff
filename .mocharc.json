@@ -1,5 +1,6 @@
 {
 	"ui": "tdd",
+	"parallel": true,
 	"spec": "out/test/unit/**/*.test.js",
 	"enable-source-maps": true
 }

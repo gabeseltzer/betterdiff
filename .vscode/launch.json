@@ -35,7 +35,8 @@
 			"program": "${workspaceFolder}/node_modules/mocha/bin/mocha.js",
 			"args": [
 				"--timeout",
-				"0"
+				"0",
+				"--no-parallel"
 			],
 			"preLaunchTask": "npm: compile",
 			"outFiles": [

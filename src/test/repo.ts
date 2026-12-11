@@ -13,10 +13,18 @@ export const lines = (...l: string[]) => l.join('\n') + '\n';
 export class TestRepo {
 	readonly dir: string;
 
-	constructor(prefix = 'betterdiff-') {
+	/** A new repository, or with `from`, a copy of that one as it is now: its commits are the same. */
+	constructor(prefix = 'betterdiff-', from?: TestRepo) {
 		// the real path: on macOS the temp dir is a symlink, and git reports where it leads
 		this.dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+		if (from) {
+			fs.cpSync(from.dir, this.dir, { recursive: true });
+			return;
+		}
 		git(this.dir, 'init', '-q', '-b', 'master');
+		// Starting git is most of what a test takes: no second process after each commit to see
+		// whether the repository wants tidying.
+		fs.appendFileSync(path.join(this.dir, '.git', 'config'), '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n');
 	}
 
 	/** Writes files (null deletes one) without committing. */
@@ -37,6 +45,20 @@ export class TestRepo {
 		this.write(files);
 		git(this.dir, 'add', '-A');
 		git(this.dir, 'commit', '-q', '--allow-empty', '-m', message);
+		return this.head();
+	}
+
+	// The commit checked out, read from the files a commit has just written: one git fewer.
+	private head(): string {
+		try {
+			const head = fs.readFileSync(path.join(this.dir, '.git', 'HEAD'), 'utf8').trim();
+			const sha = head.startsWith('ref: ') ? fs.readFileSync(path.join(this.dir, '.git', head.slice(5)), 'utf8').trim() : head;
+			if (/^[0-9a-f]{40,64}$/.test(sha)) {
+				return sha;
+			}
+		} catch {
+			// a packed ref, or another worktree's HEAD
+		}
 		return git(this.dir, 'rev-parse', 'HEAD');
 	}
 

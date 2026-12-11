@@ -16,17 +16,20 @@ suite('saving an edit of a commit\'s file', function () {
 	const subjects = () => repo.git('log', '--format=%s', '--reverse').split('\n');
 	const read = (file: string) => fs.readFileSync(path.join(repo.dir, file), 'utf8');
 
+	// made once, and copied for each test
+	let template: TestRepo;
+	suiteSetup(() => {
+		template = new TestRepo();
+		fs.appendFileSync(path.join(template.dir, '.git', 'config'), '[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n[user]\n\tname = me\n\temail = me@me\n');
+		template.commit('base', { 'f.ts': lines('one', 'two', 'three', 'four', 'five', 'six', 'seven'), 'g.ts': lines('g') });
+		first = template.commit('first', { 'f.ts': lines('one', 'two, first', 'three', 'four', 'five', 'six', 'seven') });
+		second = template.commit('second', { 'g.ts': lines('g', 'second') });
+		third = template.commit('third', { 'f.ts': lines('one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven') });
+	});
+	suiteTeardown(() => template.dispose());
 	setup(() => {
-		repo = new TestRepo();
-		repo.git('config', 'core.autocrlf', 'false');
-		repo.git('config', 'commit.gpgsign', 'false');
-		repo.git('config', 'user.name', 'me');
-		repo.git('config', 'user.email', 'me@me');
+		repo = new TestRepo('betterdiff-', template);
 		git = gitRunner(repo.dir);
-		repo.commit('base', { 'f.ts': lines('one', 'two', 'three', 'four', 'five', 'six', 'seven'), 'g.ts': lines('g') });
-		first = repo.commit('first', { 'f.ts': lines('one', 'two, first', 'three', 'four', 'five', 'six', 'seven') });
-		second = repo.commit('second', { 'g.ts': lines('g', 'second') });
-		third = repo.commit('third', { 'f.ts': lines('one', 'two, first', 'three', 'four', 'five', 'six, third', 'seven') });
 	});
 	teardown(() => repo.dispose());
 
