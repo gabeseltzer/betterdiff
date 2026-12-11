@@ -1,6 +1,6 @@
 # Change Log
 
-## Unreleased
+## 0.1.4
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
 > human.
