@@ -47,32 +47,33 @@ const count = async (git: Git, ...args: string[]) => Number((await tryRun(git, [
  * history of what is checked out, with no merges after it, and nothing else under way.
  */
 export async function commitTarget(git: Git, rev: string): Promise<CommitTarget | string> {
-	const [sha, head] = await Promise.all([resolve(git, rev), resolve(git, 'HEAD')]);
+	// asked together: starting git is what takes the time
+	const [sha, head, gitDir] = await Promise.all([resolve(git, rev), resolve(git, 'HEAD'), tryRun(git, ['rev-parse', '--absolute-git-dir'])]);
 	if (!sha || !head) {
 		return 'It is not a commit.';
 	}
-	if ((await tryRun(git, ['merge-base', sha, head]))?.trim() !== sha) {
+	const [base, merges, subject, later, selfLocal, laterLocal, busy] = await Promise.all([
+		tryRun(git, ['merge-base', sha, head]),
+		count(git, '--merges', `${sha}..${head}`),
+		tryRun(git, ['log', '-1', '--format=%s', sha]),
+		count(git, `${sha}..${head}`),
+		// the history is a line: what no remote has is the newest of it
+		count(git, '--max-count=1', sha, '--not', '--remotes'),
+		count(git, `${sha}..${head}`, '--not', '--remotes'),
+		// what git leaves in the worktree's own directory while one of these is under way
+		Promise.all(['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']
+			.map((name) => (gitDir ? fs.stat(path.join(gitDir.trim(), name)).then(() => true, () => false) : false))),
+	]);
+	if (base?.trim() !== sha) {
 		return `${short(sha)} is not in the history of what is checked out.`;
 	}
-	if (await count(git, '--merges', `${sha}..${head}`) > 0) {
+	if (merges > 0) {
 		return `There are merge commits after ${short(sha)}.`;
 	}
-	for (const ref of ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
-		if (await tryRun(git, ['rev-parse', '--verify', '--quiet', ref])) {
-			return 'A merge, rebase, cherry-pick or revert is under way.';
-		}
+	if (busy.some(Boolean)) {
+		return 'A merge, rebase, cherry-pick or revert is under way.';
 	}
-	for (const dir of ['rebase-merge', 'rebase-apply']) {
-		const at = (await tryRun(git, ['rev-parse', '--path-format=absolute', '--git-path', dir]))?.trim();
-		if (at && await fs.stat(at).then(() => true, () => false)) {
-			return 'A rebase is under way.';
-		}
-	}
-	const subject = (await tryRun(git, ['log', '-1', '--format=%s', sha]))?.trim() ?? '';
-	const later = await count(git, `${sha}..${head}`);
-	// the history is a line: what no remote has is the newest of it
-	const [selfLocal, laterLocal] = await Promise.all([count(git, '--max-count=1', sha, '--not', '--remotes'), count(git, `${sha}..${head}`, '--not', '--remotes')]);
-	return { sha, short: short(sha), subject, later, pushed: { self: selfLocal === 0, later: later - laterLocal } };
+	return { sha, short: short(sha), subject: subject?.trim() ?? '', later, pushed: { self: selfLocal === 0, later: later - laterLocal } };
 }
 
 /**
@@ -163,8 +164,11 @@ export async function rewriteCommit(git: Git, edit: Edit, how: How, target = edi
 	if (typeof on === 'string') {
 		throw new EditError(on);
 	}
-	const head = (await git.run(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
-	const made = await resolve(git, edit.rev);
+	const [headOut, made, signing, updateRefs] = await Promise.all([
+		git.run(['rev-parse', '--verify', 'HEAD^{commit}']), resolve(git, edit.rev),
+		tryRun(git, ['config', '--get', '--type=bool', 'commit.gpgsign']), tryRun(git, ['config', '--get', '--type=bool', 'rebase.updateRefs']),
+	]);
+	const head = headOut.trim();
 	// the commit whose tree gets the edit
 	const at = how === 'fixupTip' ? head : on.sha;
 	const entry = /^(\d+) blob ([0-9a-f]+)\t/.exec(await tryRun(git, ['--literal-pathspecs', 'ls-tree', '-z', at, '--', file]) ?? '');
@@ -197,7 +201,7 @@ export async function rewriteCommit(git: Git, edit: Edit, how: How, target = edi
 		await fs.rm(scratch, { recursive: true, force: true });
 	}
 
-	const sign = (await tryRun(git, ['config', '--get', '--type=bool', 'commit.gpgsign']))?.trim() === 'true';
+	const sign = signing?.trim() === 'true';
 	const commitTree = async (ofTree: string, parents: string[], message: string, author?: RawCommit['author']) => (await git.run(
 		['commit-tree', ofTree, ...parents.flatMap((p) => ['-p', p]), ...(sign ? ['-S'] : [])], undefined,
 		{ input: message, env: author ? { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_AUTHOR_DATE: author.date } : undefined },
@@ -235,7 +239,7 @@ export async function rewriteCommit(git: Git, edit: Edit, how: How, target = edi
 	await checkOut(git, head, tip, reason);
 
 	const branches: string[] = [];
-	if (moved.size && (await tryRun(git, ['config', '--get', '--type=bool', 'rebase.updateRefs']))?.trim() === 'true') {
+	if (moved.size && updateRefs?.trim() === 'true') {
 		const current = (await tryRun(git, ['symbolic-ref', '--quiet', 'HEAD']))?.trim();
 		const refs = await tryRun(git, ['for-each-ref', '--format=%(refname)%09%(objectname)%09%(worktreepath)', 'refs/heads']) ?? '';
 		for (const line of refs.split('\n').filter(Boolean)) {
