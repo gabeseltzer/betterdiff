@@ -1,9 +1,9 @@
 // What the review commands do to the store. No vscode import.
 import type { Git } from '../git/exec';
-import { type Commit, changedFiles, commitComparison, currentBranch } from '../git/model';
+import { type Commit, currentBranch } from '../git/model';
 import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type FileNode } from '../views/nodes';
 import { type BranchReview, type RootContext, currentReview } from '../views/roots';
-import { fingerprint, patchId } from './state';
+import { fingerprint, fingerprints, patchId, pathsOf } from './state';
 import type { ReviewData, ReviewStore } from './store';
 
 type Owner = ComparisonNode | CommitNode;
@@ -26,8 +26,7 @@ export class ReviewController {
 	 * so that the commit's checkbox and its files' never disagree.
 	 */
 	private async marking(git: Git, commit: Commit, id: string, on: boolean): Promise<(data: ReviewData) => void> {
-		const cmp = commitComparison(commit);
-		const paths = on ? (await changedFiles(git, cmp.base, cmp.head)).map((c) => c.path) : [];
+		const paths = on ? (await pathsOf(git, [commit])).get(commit.sha) ?? [] : [];
 		return (data) => {
 			if (on) {
 				data.reviewed[id] = { subject: commit.subject, sha: commit.sha };
@@ -99,12 +98,14 @@ export class ReviewController {
 		if (!marked) {
 			return viewed;
 		}
-		await Promise.all((owner.files ?? []).map(async ({ change }) => {
-			const was = marked[change.path];
-			if (was !== undefined && was === await fingerprint(owner.git, owner.cmp, change, owner.kind === 'commit')) {
-				viewed.add(change.path);
+		const files = (owner.files ?? []).map((f) => f.change);
+		// a commit's files never change; a comparison's are viewed until their diff does
+		const prints = owner.kind === 'commit' || !files.some((c) => marked[c.path] !== undefined) ? undefined : await fingerprints(owner.git, owner.cmp, files);
+		for (const { path } of files) {
+			if (marked[path] !== undefined && marked[path] === (prints ? prints.get(path) : COMMIT_FILE)) {
+				viewed.add(path);
 			}
-		}));
+		}
 		return viewed;
 	}
 
@@ -118,14 +119,14 @@ export class ReviewController {
 			return [];
 		}
 		const names = new Set([file.change.path, ...(file.change.oldPath ? [file.change.oldPath] : [])]);
-		const found = await Promise.all(at.state.commits.filter((c) => !at.state.folded.has(c.sha)).map(async (commit) => {
-			const cmp = commitComparison(commit);
-			const paths = (await changedFiles(at.git, cmp.base, cmp.head)).map((c) => c.path);
+		const above = at.state.commits.filter((c) => !at.state.folded.has(c.sha));
+		const changed = await pathsOf(at.git, above);
+		return above.flatMap((commit) => {
+			const paths = changed.get(commit.sha) ?? [];
 			const path = paths.find((p) => names.has(p));
 			const id = at.state.patchIds.get(commit.sha);
 			return path !== undefined && id ? [{ commit, id, path, paths }] : [];
-		}));
-		return found.flat();
+		});
 	}
 
 	/**

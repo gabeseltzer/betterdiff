@@ -1,7 +1,10 @@
 import * as assert from 'node:assert/strict';
-import { gitRunner, memoized } from '../../git/exec';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { type Git, gitRunner, memoized } from '../../git/exec';
+import { changedFiles, commitComparison, commitsBetween } from '../../git/model';
 import { ReviewController } from '../../review/controller';
-import { blameLines, deletedLines, patchIdOf, patchText } from '../../review/state';
+import { blameLines, deletedLines, fingerprints, patchIdOf, patchIdsOf, patchText, pathsOf } from '../../review/state';
 import { type Memento, ReviewStore } from '../../review/store';
 import { graphRows } from '../../views/graph';
 import { type CommitNode, type ComparisonNode, type Settings, childrenOf } from '../../views/nodes';
@@ -234,6 +237,78 @@ suite('review', function () {
 		assert.deepEqual(graph.divider?.fold, { sha: b, count: 1 });
 		const said = graphRows(graph).map((r) => [r.subject, r.review && [r.review.reviewed, r.review.folded]]);
 		assert.deepEqual(said, [['c', [false, false]], ['b', [true, false]], ['a', [true, true]], ['base', undefined]]);
+	});
+
+	test('one git command answers for every file and every commit, and commits are only asked once', async () => {
+		const { repo } = setup();
+		repo.git('mv', 'b.ts', 'renamed.ts');
+		repo.commit('rename', { 'renamed.ts': lines('b', 'and more', 'and more still') });
+		repo.git('checkout', '-q', '-b', 'other', 'master');
+		repo.commit('other', { 'other.ts': lines('other') });
+		repo.git('checkout', '-q', 'feature');
+		repo.git('merge', '-q', '--no-edit', 'other');
+		const runs: string[] = [];
+		const plain = gitRunner(repo.dir);
+		const git: Git = { cwd: plain.cwd, run: (args, ok) => (runs.push(args.join(' ')), plain.run(args, ok)) };
+		const [master, head] = [repo.git('rev-parse', 'master'), repo.git('rev-parse', 'HEAD')];
+		const cmp = { base: master, head, baseLabel: 'master', headLabel: 'feature' };
+
+		// a file's fingerprint is what its own diff hashes to
+		const changes = await changedFiles(plain, master, head);
+		runs.length = 0;
+		const prints = await fingerprints(git, cmp, changes);
+		assert.deepEqual([...prints.keys()].sort(), changes.map((c) => c.path).sort());
+		assert.equal(runs.length, 2, 'the names and the patch');
+		for (const change of changes) {
+			const own = repo.git('diff', '--find-renames', master, head, '--', ...new Set([change.oldPath ?? change.path, change.path]));
+			assert.equal(prints.get(change.path), patchIdOf(own), change.path);
+		}
+		await fingerprints(git, cmp, changes);
+		assert.equal(runs.length, 2, 'two commits differ the same the next time');
+
+		// on disk: the untracked files too, and nothing is remembered
+		repo.write({ 'new.ts': lines('new'), 'a.ts': lines('changed') });
+		try {
+			const onDisk = { ...cmp, head: ':working-tree:' };
+			const disk = await fingerprints(git, onDisk, await changedFiles(plain, master, ':working-tree:'));
+			assert.equal(disk.get('new.ts'), repo.git('hash-object', '--', 'new.ts'));
+			assert.notEqual(disk.get('a.ts'), prints.get('a.ts'));
+			assert.equal(disk.get('c.ts'), prints.get('c.ts'));
+			runs.length = 0;
+			await fingerprints(git, onDisk, []);
+			assert.equal(runs.length, 2);
+		} finally {
+			fs.rmSync(path.join(repo.dir, 'new.ts'));
+			repo.git('checkout', '-q', '--', 'a.ts');
+		}
+
+		// the commits: what each changed is what its own comparison lists, a merge against its first parent
+		const commits = await commitsBetween(plain, master, head);
+		assert.ok(commits.some((c) => c.parents.length > 1));
+		runs.length = 0;
+		const paths = await pathsOf(git, commits);
+		assert.equal(runs.length, 1);
+		for (const commit of commits) {
+			const own = commitComparison(commit);
+			assert.deepEqual([...paths.get(commit.sha)!].sort(), (await changedFiles(plain, own.base, own.head)).map((c) => c.path).sort(), commit.subject);
+		}
+		await pathsOf(git, commits);
+		assert.equal(runs.length, 1);
+
+		const ids = await patchIdsOf(git, commits);
+		assert.equal(runs.length, 2, 'one show for them all');
+		assert.equal(new Set(ids).size, commits.length);
+		for (const [i, commit] of commits.entries()) {
+			assert.equal(ids[i], commit.parents.length > 1 ? commit.sha : patchIdOf(repo.git('show', '--format=', '--patch', commit.sha)), commit.subject);
+		}
+		await patchIdsOf(git, commits);
+		assert.equal(runs.length, 2);
+
+		// a blame of two commits is kept
+		runs.length = 0;
+		const first = await blameLines(git, master, head, 'a.ts');
+		assert.deepEqual(await blameLines(git, master, head, 'a.ts'), first);
+		assert.equal(runs.filter((r) => r.startsWith('blame')).length, 1);
 	});
 
 	test('blame says which commit wrote each line since the base', async () => {

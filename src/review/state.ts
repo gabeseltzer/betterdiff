@@ -2,7 +2,7 @@
 // can be folded into it. No vscode import.
 import { createHash } from 'node:crypto';
 import type { Git } from '../git/exec';
-import { type Commit, type Comparison, type FileChange, WORKING_TREE, commitsBetween, resolve } from '../git/model';
+import { type Commit, type Comparison, type FileChange, WORKING_TREE, changedNames, commitsBetween, resolve } from '../git/model';
 import type { ReviewData } from './store';
 
 /**
@@ -20,21 +20,96 @@ export function patchIdOf(diff: string): string {
 	return hash.digest('hex');
 }
 
-const SHOW = ['-c', 'core.quotePath=false', 'show', '--format=', '--patch', '--no-color', '--no-ext-diff', '--no-textconv'];
+/** What is true of two revisions for good, kept for the next refresh: the oldest goes first. */
+function remember<T>(cache: Map<string, Promise<T>>, key: string, max: number, make: () => Promise<T>): Promise<T> {
+	let hit = cache.get(key);
+	if (!hit) {
+		hit = make();
+		cache.set(key, hit);
+		hit.catch(() => cache.delete(key));
+		if (cache.size > max) {
+			cache.delete(cache.keys().next().value!);
+		}
+	}
+	return hit;
+}
+
+const SHA = /^[0-9a-f]{40,64}$/;
+/** Both sides as commits, when neither is the working tree nor a name that can't be resolved. */
+async function pinned(git: Git, base: string, head: string): Promise<string | undefined> {
+	if (head === WORKING_TREE) {
+		return undefined;
+	}
+	const [from, to] = await Promise.all([base, head].map((rev) => (SHA.test(rev) ? rev : resolve(git, rev))));
+	return from && to ? `${git.cwd}\0${from}\0${to}` : undefined;
+}
+
+/** So many commits to one git command: a command line is only so long. */
+const CHUNK = 200;
+const chunks = <T>(all: readonly T[]): T[][] => Array.from({ length: Math.ceil(all.length / CHUNK) }, (_, i) => all.slice(i * CHUNK, (i + 1) * CHUNK));
+/** a control character no patch or path has, before each commit of the output */
+const MARK = '\x01';
+
+const SHOW = ['-c', 'core.quotePath=false', 'show', `--format=${MARK}%H`, '--patch', '--no-color', '--no-ext-diff', '--no-textconv'];
 // a commit never changes, so neither does its patch id
 const patchIds = new Map<string, Promise<string>>();
 
-/** A commit's patch id. A merge, or a commit that changes nothing, is only ever itself. */
-export function patchId(git: Git, commit: Pick<Commit, 'sha' | 'parents'>): Promise<string> {
-	const key = `${git.cwd}\0${commit.sha}`;
-	let id = patchIds.get(key);
-	if (!id) {
-		id = commit.parents.length > 1
-			? Promise.resolve(commit.sha)
-			: git.run([...SHOW, commit.sha]).then((diff) => (/^[+-]/m.test(diff) ? patchIdOf(diff) : commit.sha), () => commit.sha);
-		patchIds.set(key, id);
+/**
+ * The commits' patch ids, the ones not known yet from one `git show` of them all. A merge, or a
+ * commit that changes nothing, is only ever itself.
+ */
+export function patchIdsOf(git: Git, commits: readonly Pick<Commit, 'sha' | 'parents'>[]): Promise<string[]> {
+	const key = (sha: string) => `${git.cwd}\0${sha}`;
+	const unknown: string[] = [];
+	for (const commit of commits) {
+		if (commit.parents.length > 1) {
+			patchIds.set(key(commit.sha), Promise.resolve(commit.sha));
+		} else if (!patchIds.has(key(commit.sha)) && !unknown.includes(commit.sha)) {
+			unknown.push(commit.sha);
+		}
 	}
-	return id;
+	for (const shas of chunks(unknown)) {
+		const shown = git.run([...SHOW, ...shas]).then((out) => new Map(out.split(MARK).slice(1).map((part) => {
+			const end = part.indexOf('\n');
+			const diff = part.slice(end + 1);
+			return [part.slice(0, end).trim(), /^[+-]/m.test(diff) ? patchIdOf(diff) : undefined] as const;
+		})), () => new Map<string, string | undefined>());
+		for (const sha of shas) {
+			patchIds.set(key(sha), shown.then((ids) => ids.get(sha) ?? sha));
+		}
+	}
+	return Promise.all(commits.map((c) => patchIds.get(key(c.sha))!));
+}
+
+/** A commit's patch id. */
+export async function patchId(git: Git, commit: Pick<Commit, 'sha' | 'parents'>): Promise<string> {
+	return (await patchIdsOf(git, [commit]))[0];
+}
+
+// nor do the files it changed
+const commitPaths = new Map<string, Promise<string[]>>();
+
+/**
+ * The paths each commit changed (against its first parent, a renamed file under its new name):
+ * as `changedFiles` of the commit has them, from one `git log` for the commits not known yet.
+ */
+export async function pathsOf(git: Git, commits: readonly Pick<Commit, 'sha'>[]): Promise<Map<string, string[]>> {
+	const key = (sha: string) => `${git.cwd}\0${sha}`;
+	const unknown = [...new Set(commits.map((c) => c.sha))].filter((sha) => !commitPaths.has(key(sha)));
+	for (const shas of chunks(unknown)) {
+		const logged = git.run([
+			'log', '--no-walk=unsorted', `--format=${MARK}%H`, '--name-only', '-z', '--find-renames', '--ignore-submodules', '--diff-merges=first-parent', ...shas, '--',
+		]).then((out) => new Map(out.split(MARK).slice(1).map((part) => {
+			const [sha, ...names] = part.split('\0');
+			return [sha.trim(), names.map((n) => n.replace(/^\n/, '')).filter(Boolean)] as const;
+		})));
+		for (const sha of shas) {
+			const paths = logged.then((all) => all.get(sha) ?? []);
+			commitPaths.set(key(sha), paths);
+			paths.catch(() => commitPaths.delete(key(sha)));
+		}
+	}
+	return new Map(await Promise.all(commits.map(async (c) => [c.sha, await commitPaths.get(key(c.sha))!] as const)));
 }
 
 export interface ReviewState {
@@ -58,7 +133,7 @@ export interface ReviewState {
 /** The review of `fork..head`, with the base found again by patch id after a rebase. */
 export async function reviewState(git: Git, data: ReviewData, fork: string, head: string): Promise<ReviewState> {
 	const commits = await commitsBetween(git, fork, head);
-	const ids = await Promise.all(commits.map((c) => patchId(git, c)));
+	const ids = await patchIdsOf(git, commits);
 	const patchIdsBySha = new Map(commits.map((c, i) => [c.sha, ids[i]]));
 	const present = new Set(ids);
 	const reviewed = new Set(commits.filter((c, i) => data.reviewed[ids[i]]).map((c) => c.sha));
@@ -89,26 +164,49 @@ export async function reviewState(git: Git, data: ReviewData, fork: string, head
 	};
 }
 
-const DIFF = ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv'];
+const DIFF = ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules', '--find-renames'];
+// between two commits, they never change
+const tracked = new Map<string, Promise<Map<string, string>>>();
+
+/** One patch of the whole comparison, cut where each file's part starts: path → that part's id. */
+async function trackedFingerprints(git: Git, base: string, head: string): Promise<Map<string, string>> {
+	const range = head === WORKING_TREE ? [base] : [base, head];
+	const [names, patch] = await Promise.all([changedNames(git, base, head), git.run([...DIFF, ...range, '--'])]);
+	// a line of a patch's content starts with a space, + or -: only a file's header starts so
+	const parts = patch.split(/^diff --git /m).slice(1);
+	if (parts.length === names.length) {
+		return new Map(names.map((change, i) => [change.path, patchIdOf(parts[i])]));
+	}
+	// not one part to a file (git's own order changed, say): ask for each
+	return new Map(await Promise.all(names.map(async (change) => {
+		const paths = [...new Set([change.oldPath ?? change.path, change.path])];
+		return [change.path, patchIdOf(await git.run([...DIFF, ...range, '--', ...paths]))] as const;
+	})));
+}
 
 /**
- * What a file looked like in a comparison when it was marked viewed: it is viewed for as long as
- * this stays the same. A commit's files never change.
+ * What each file looked like in a comparison when it was marked viewed, by path: a file is viewed
+ * for as long as this stays the same. One `git diff` for them all (and one `hash-object` for the
+ * untracked ones among `changes`), remembered when both sides are commits. A path that isn't
+ * here has no fingerprint, and is not viewed.
  */
+export async function fingerprints(git: Git, cmp: Comparison, changes: readonly FileChange[]): Promise<Map<string, string>> {
+	const key = await pinned(git, cmp.base, cmp.head);
+	const make = () => trackedFingerprints(git, cmp.base, cmp.head);
+	const untracked = changes.filter((c) => c.status === '?').map((c) => c.path);
+	const [prints, hashes] = await Promise.all([
+		(key ? remember(tracked, key, 32, make) : make()).catch(() => new Map<string, string>()),
+		untracked.length ? git.run(['hash-object', '--', ...untracked]).then((out) => out.trim().split('\n'), () => []) : [],
+	]);
+	if (hashes.length !== untracked.length) {
+		return prints;
+	}
+	return new Map([...prints, ...untracked.map((path, i) => [path, hashes[i].trim()] as const)]);
+}
+
+/** A file's fingerprint. A commit's files never change. */
 export async function fingerprint(git: Git, cmp: Comparison, change: FileChange, inCommit: boolean): Promise<string> {
-	if (inCommit) {
-		return 'commit';
-	}
-	try {
-		if (change.status === '?') {
-			return (await git.run(['hash-object', '--', change.path])).trim();
-		}
-		const range = cmp.head === WORKING_TREE ? [cmp.base] : [cmp.base, cmp.head];
-		const paths = [...new Set([change.oldPath ?? change.path, change.path])];
-		return patchIdOf(await git.run([...DIFF, ...range, '--', ...paths]));
-	} catch {
-		return '';
-	}
+	return inCommit ? 'commit' : (await fingerprints(git, cmp, [change])).get(change.path) ?? '';
 }
 
 /**
@@ -155,9 +253,14 @@ async function blame(git: Git, args: string[], keepBoundary: boolean): Promise<M
 	return lines;
 }
 
+// a blame between two commits never changes: stepping back to a file doesn't blame it again
+const blames = new Map<string, Promise<Map<number, string>>>();
+
 /** The lines of `path` at `head` (1-based) that the commits of `base..head` wrote, by commit. */
-export function blameLines(git: Git, base: string, head: string, path: string): Promise<Map<number, string>> {
-	return blame(git, [head === WORKING_TREE ? `${base}..` : `${base}..${head}`, '--', path], false);
+export async function blameLines(git: Git, base: string, head: string, path: string): Promise<Map<number, string>> {
+	const key = await pinned(git, base, head);
+	const make = () => blame(git, [head === WORKING_TREE ? `${base}..` : `${base}..${head}`, '--', path], false);
+	return key ? remember(blames, `${key}\0wrote\0${path}`, 64, make) : make();
 }
 
 /**
@@ -175,7 +278,8 @@ export async function deletedLines(git: Git, base: string, head: string, path: s
 	}
 	// the commits after the base: all of them when the base is where the branch forks
 	const order = [baseSha, ...chain.slice(chain.indexOf(baseSha) + 1)];
-	for (const [line, last] of await blame(git, ['--reverse', `${baseSha}..${tip}`, '--', path], true)) {
+	const reversed = await remember(blames, `${git.cwd}\0${baseSha}\0${tip}\0last\0${path}`, 64, () => blame(git, ['--reverse', `${baseSha}..${tip}`, '--', path], true));
+	for (const [line, last] of reversed) {
 		const at = order.indexOf(last);
 		if (at !== -1 && at + 1 < order.length && last !== tip) {
 			deleted.set(line, order[at + 1]);

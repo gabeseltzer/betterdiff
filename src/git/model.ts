@@ -155,6 +155,11 @@ export function parseNumstat(out: string): Map<string, { added?: number; deleted
 	return stats;
 }
 
+/** The files that differ between two revisions, in git's order: the order of the patch's sections. */
+export async function changedNames(git: Git, base: string, head: string): Promise<FileChange[]> {
+	return parseNameStatus(await git.run([...DIFF, '--name-status', ...(head === WORKING_TREE ? [base] : [base, head]), '--']));
+}
+
 /** The files that differ between the two sides of a comparison, by path. */
 export async function changedFiles(git: Git, base: string, head: string): Promise<FileChange[]> {
 	const range = head === WORKING_TREE ? [base] : [base, head];
