@@ -76,7 +76,9 @@ and tick files off in the branch as a whole, independently.
   Commits view. Viewed in the Branch view's comparison with the base is viewed in every commit above the
   review base that changed the file, and unticking it there unticks it in them. The other way, a file
   viewed in every one of those commits is viewed in that comparison (unless it has uncommitted
-  changes there), and unticking it in one of them unticks it there. A file
+  changes there), and unticking it in one of them unticks it there. A branch of the Stack view
+  goes the same two ways with that branch's commits, so the three views agree; moving the review
+  base works the Branch view's files out again from the commits now above it. A file
   stays viewed until what its diff shows changes. A commit and its files go together: all its files viewed makes it reviewed, marking it
   reviewed marks its files viewed, and unmarking either unmarks the other.
 - **The review base** is the line across the graph where the Branch view's comparison with the

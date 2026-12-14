@@ -1,5 +1,22 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- A file's checkbox under a branch of the Stack view goes with that branch's commits, as the
+  Branch view's comparison does with the commits above the review base: viewed there is viewed in
+  every one of the branch's commits that changed the file, a file viewed in every one of them is
+  viewed there, and unticking either unticks the other. So a file ticked in one of the Branch,
+  Stack and Commits views is ticked in the others where they show the same commits.
+- Moving the review base (set, fold, reset) works the Branch view's viewed files out again from
+  the commits now above it, and **Mark Reviewed and Set Review Base Here** reaches the commit's
+  branch in the Stack view.
+- Viewing every file of a commit of another branch of the stack no longer records it as reviewed
+  on the branch checked out, where it could make a commit with the same subject say
+  `changed since reviewed`.
+
 ## 0.1.6
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
