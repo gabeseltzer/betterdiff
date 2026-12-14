@@ -98,6 +98,9 @@ Decisions:
 - Moved code: dimming, labels, hover links, block compare, moved-line counts in the list.
 - Unit tests (mocha) and integration tests (@vscode/test-cli).
 - Breadcrumbs on the sides of a diff that are not on disk, as on a file on disk.
+- Language features on those sides: semantic highlighting, hovers and Go to Definition passed on
+  from the file on disk when it is the same, or from a copy; the file on disk itself as a side
+  that can't be edited.
 
 ## Next
 

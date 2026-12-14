@@ -805,6 +805,29 @@
 					"default": true,
 					"markdownDescription": "The right side of a diff of commits (a file as it is at a commit) can be edited. Saving it asks where the edit goes: see `#betterdiff.edit.saveTo#`. The left side is always read-only."
 				},
+				"betterdiff.languageFeatures.enabled": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "Semantic highlighting, hovers and Go to Definition in a file as it is at a commit. A language's extension mostly answers only for files on disk, so they are asked of a file on disk with the same text and passed on: the file in the working tree when it is the same as at the commit, or else a copy of the commit's file kept in the extension's storage. The copy is alone there, without the files beside it in the repository, so less is known about it. While a copy is open, what a language's extension reports about it may show in the Problems view."
+				},
+				"betterdiff.languageFeatures.highlightOnly": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [
+						"typescript",
+						"typescriptreact",
+						"javascript",
+						"javascriptreact"
+					],
+					"markdownDescription": "Languages (by identifier, e.g. `typescript`) whose own extension already answers hovers and Go to Definition in a file at a commit: only semantic highlighting is passed on for them (see `#betterdiff.languageFeatures.enabled#`), or each hover and definition would show twice. Add a language here when it does."
+				},
+				"betterdiff.languageFeatures.fileOnDisk": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "When a side of a diff of commits is the same as the file on disk, show the file on disk there: it has everything its language's extension does for a file of the workspace. The diff opens the commit's file again once the file on disk changes. Not the right side while it can be edited (see `#betterdiff.edit.enabled#`), where a save is asked where it goes; with editing off, the right side is the file on disk itself, and a save goes to the disk."
+				},
 				"betterdiff.edit.saveTo": {
 					"type": "string",
 					"enum": [

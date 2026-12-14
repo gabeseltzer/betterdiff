@@ -14,6 +14,15 @@ export interface ShowOptions {
 	reveal?: { side: Side; line: number };
 }
 
+/** The two documents of a file's diff, and the tab's title. */
+export interface Sides {
+	left: vscode.Uri;
+	right: vscode.Uri;
+	title: string;
+	/** the side that is the file on disk in place of the file at a commit, which it is the same as */
+	onDisk?: Side;
+}
+
 const pairKey = (left: vscode.Uri | string, right: vscode.Uri | string) => `${left.toString()}\n${right.toString()}`;
 
 // What the built-in Git extension serves a file at a revision under: it knows how to show images
@@ -28,6 +37,14 @@ export class DiffOpener implements vscode.Disposable {
 	readonly onDidChangeActive = this.changedActive.event;
 	/** the right side of a diff of commits can be edited, and saved to a commit */
 	editable = false;
+	/**
+	 * Is a repository's file on disk the one a commit has. When set, such a side of a diff is the
+	 * file on disk: there a language's extension knows it as it knows any file of the workspace.
+	 */
+	onDisk: ((root: string, rev: string, path: string) => Promise<boolean>) | undefined;
+	/** the sides each diff was opened with: what is on disk may be another file since */
+	private readonly opened = new WeakMap<FileNode, Sides>();
+	private readonly reopening = new Set<FileNode>();
 
 	constructor(
 		private readonly content: ContentProvider,
@@ -40,11 +57,17 @@ export class DiffOpener implements vscode.Disposable {
 			this.changedActive,
 			vscode.window.tabGroups.onDidChangeTabs(() => this.tabsChanged()),
 			vscode.window.tabGroups.onDidChangeTabGroups(() => this.tabsChanged()),
+			vscode.workspace.onDidChangeTextDocument((e) => this.fileChanged(e.document)),
+			vscode.workspace.onDidSaveTextDocument((document) => this.fileChanged(document)),
 		];
 	}
 
-	/** The two documents of a file's diff, and the tab's title. */
-	sides(node: FileNode): { left: vscode.Uri; right: vscode.Uri; title: string } {
+	/** The sides of a file's diff: those it was opened with, or else each side as it is at its commit. */
+	sides(node: FileNode): Sides {
+		return this.opened.get(node) ?? this.revisions(node);
+	}
+
+	private revisions(node: FileNode): Sides {
 		const { change, owner } = node;
 		const { root, cmp } = owner;
 		const basePath = change.oldPath ?? change.path;
@@ -63,13 +86,45 @@ export class DiffOpener implements vscode.Disposable {
 		return { left, right, title: `${path.basename(change.path)} (${cmp.baseLabel} ↔ ${cmp.headLabel})` };
 	}
 
+	/**
+	 * The sides to open: a side that is the same as the file on disk is that file. Only one side
+	 * can be (a diff of a file with itself shows nothing), and never the right side while it can be
+	 * edited: a save there goes where it is asked to, a save of the file on disk only to the disk.
+	 */
+	private async withFileOnDisk(node: FileNode): Promise<Sides> {
+		const sides = this.revisions(node);
+		const { change, owner: { root, cmp } } = node;
+		const same = this.onDisk;
+		if (!same || change.binary || cmp.head === WORKING_TREE) {
+			return sides;
+		}
+		// unsaved edits make its document another text than the commit's
+		const unedited = (file: vscode.Uri) => !vscode.workspace.textDocuments.some((d) => d.isDirty && d.uri.toString() === file.toString());
+		const fileIf = async (rev: string, at: string) => {
+			const file = vscode.Uri.file(path.join(root, at));
+			return unedited(file) && await same(root, rev, at).catch(() => false) ? file : undefined;
+		};
+		const right = change.status === 'D' || this.editable ? undefined : await fileIf(cmp.head, change.path);
+		if (right) {
+			return { ...sides, right, onDisk: 'right' };
+		}
+		const left = change.status === 'A' || change.status === '?' ? undefined : await fileIf(cmp.base, change.oldPath ?? change.path);
+		return left ? { ...sides, left, onDisk: 'left' } : sides;
+	}
+
 	async show(node: FileNode, options: ShowOptions = {}): Promise<void> {
-		const { left, right, title } = this.sides(node);
+		await this.open(node, await this.withFileOnDisk(node), options);
+	}
+
+	private async open(node: FileNode, sides: Sides, options: ShowOptions & { viewColumn?: vscode.ViewColumn; preview?: boolean }): Promise<void> {
+		const { left, right, title } = sides;
+		this.opened.set(node, sides);
 		this.shown.set(pairKey(left, right), node);
 		const line = options.reveal?.side === 'right' ? options.reveal.line : undefined;
 		await vscode.commands.executeCommand('vscode.diff', left, right, title, {
-			preview: true,
+			preview: options.preview ?? true,
 			preserveFocus: options.preserveFocus,
+			viewColumn: options.viewColumn,
 			selection: line === undefined ? undefined : new vscode.Range(line - 1, 0, line - 1, 0),
 		} satisfies vscode.TextDocumentShowOptions);
 		// again: tab events while the diff was opening pruned what no tab showed yet
@@ -115,6 +170,44 @@ export class DiffOpener implements vscode.Disposable {
 			output,
 		});
 		return true;
+	}
+
+	// A side that is the file on disk shows whatever the file is: once it is saved or read again
+	// from disk as another text (an edit, a checkout), the diff would no longer be of the commit.
+	private fileChanged(document: vscode.TextDocument): void {
+		if (document.uri.scheme !== 'file' || document.isDirty) {
+			return;
+		}
+		for (const node of this.shown.values()) {
+			const sides = this.opened.get(node);
+			if (sides?.onDisk && sides[sides.onDisk].toString() === document.uri.toString()) {
+				void this.reopenIfChanged(node, sides).catch(() => { });
+			}
+		}
+	}
+
+	// Opens the diff again with the file at the commit where the file on disk was, in the tabs it is in.
+	private async reopenIfChanged(node: FileNode, sides: Sides): Promise<void> {
+		const { change, owner: { root, cmp } } = node;
+		const [rev, at] = sides.onDisk === 'right' ? [cmp.head, change.path] : [cmp.base, change.oldPath ?? change.path];
+		if (this.reopening.has(node) || !this.onDisk) {
+			return;
+		}
+		this.reopening.add(node);
+		try {
+			if (await this.onDisk(root, rev, at)) {
+				return;
+			}
+			const key = pairKey(sides.left, sides.right);
+			const stale = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
+				.filter((tab) => tab.input instanceof vscode.TabInputTextDiff && pairKey(tab.input.original, tab.input.modified) === key);
+			for (const tab of stale) {
+				await this.open(node, this.revisions(node), { viewColumn: tab.group.viewColumn, preview: tab.isPreview, preserveFocus: !(tab.isActive && tab.group.isActive) });
+			}
+			await Promise.resolve(vscode.window.tabGroups.close(stale, true)).catch(() => { });
+		} finally {
+			this.reopening.delete(node);
+		}
 	}
 
 	private dimReviewed(node: FileNode): void {

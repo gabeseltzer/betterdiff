@@ -152,6 +152,226 @@ suite('Better Diff in VS Code', () => {
 		assert.deepEqual(await symbols(diff.modified), ['alpha', 'b']);
 	});
 
+	// What a language's extension answers for a file on disk, and so far only there. Stand-ins for
+	// one: providers for Markdown files on disk, with token types and a modifier of their own.
+	const fileProviders = (language: string) => {
+		const selector = { scheme: 'file', language };
+		const legend = new vscode.SemanticTokensLegend(['heading', 'string'], ['shouted']);
+		return vscode.Disposable.from(
+			vscode.languages.registerDocumentSemanticTokensProvider(selector, {
+				provideDocumentSemanticTokens: (document) => {
+					const builder = new vscode.SemanticTokensBuilder(legend);
+					for (let line = 0; line < document.lineCount; line++) {
+						const { text, range } = document.lineAt(line);
+						if (text) {
+							builder.push(range, text.startsWith('#') ? 'heading' : 'string', text.startsWith('#') ? ['shouted'] : []);
+						}
+					}
+					return builder.build();
+				},
+			}, legend),
+			// the hover says which file was asked
+			vscode.languages.registerHoverProvider(selector, { provideHover: (document) => new vscode.Hover(`asked of ${document.uri.fsPath}`) }),
+			// the start of the file that was asked, and a place in another one
+			vscode.languages.registerDefinitionProvider(selector, {
+				provideDefinition: (document) => [
+					new vscode.Location(document.uri, new vscode.Position(0, 0)),
+					new vscode.Location(vscode.Uri.file(path.join(vscode.workspace.workspaceFolders![0].uri.fsPath, 'src', 'a.ts')), new vscode.Position(1, 0)),
+				],
+			}),
+		);
+	};
+	// semantic tokens as [line, character, length, type, modifiers]
+	const tokensOf = (uri: vscode.Uri) => until(`semantic tokens of ${uri.path}`, async () => {
+		const legend = await vscode.commands.executeCommand<vscode.SemanticTokensLegend | undefined>('vscode.provideDocumentSemanticTokensLegend', uri);
+		const tokens = legend && await vscode.commands.executeCommand<vscode.SemanticTokens | undefined>('vscode.provideDocumentSemanticTokens', uri);
+		if (!legend || !tokens?.data.length) {
+			return undefined;
+		}
+		const found: [number, number, number, string, string[]][] = [];
+		let [line, character] = [0, 0];
+		for (let i = 0; i < tokens.data.length; i += 5) {
+			character = tokens.data[i] === 0 ? character + tokens.data[i + 1] : tokens.data[i + 1];
+			line += tokens.data[i];
+			found.push([line, character, tokens.data[i + 2], legend.tokenTypes[tokens.data[i + 3]], legend.tokenModifiers.filter((_, bit) => tokens.data[i + 4] & (1 << bit))]);
+		}
+		return found;
+	}, 30000);
+	const hoversAt = async (uri: vscode.Uri, line: number, character: number) => {
+		const hovers = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', uri, new vscode.Position(line, character));
+		return hovers.flatMap((h) => h.contents).map((c) => (typeof c === 'string' ? c : c.value));
+	};
+	const samePath = (a: string, b: string) => path.normalize(a).toLowerCase() === path.normalize(b).toLowerCase();
+
+	test('a file at a commit has the semantic tokens, hovers and definitions of a file on disk with its text: the working tree\'s when it is the same, or a copy', async () => {
+		const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+		const providers = fileProviders('markdown');
+		try {
+			// README.md is "# test" before this commit, and since it what is on disk
+			const commit = (await api.views.commits.getChildren()).find((n) => label(n) === 'one b')!;
+			await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(commit, 'README.md', 'commits'));
+			const { original, modified } = await diffNamed('README.md');
+			assert.deepEqual([original.scheme, modified.scheme], ['betterdiff', 'betterdiff']);
+			const [before, after] = [(await editorOf(original)).document, (await editorOf(modified)).document];
+
+			// the right side is the file in the working tree
+			const file = await api.languages.target(after);
+			assert.ok(file && samePath(file.uri.fsPath, path.join(root, 'README.md')), file?.uri.fsPath);
+			// the left side is no file of the working tree: a copy, under the same name
+			const copy = await api.languages.target(before);
+			assert.ok(copy && !samePath(copy.uri.fsPath, path.join(root, 'README.md')) && path.basename(copy.uri.fsPath) === 'README.md', copy?.uri.fsPath);
+			assert.ok(path.relative(root, copy.uri.fsPath).startsWith('..'), 'not in the repository');
+			assert.equal(fs.readFileSync(copy.uri.fsPath, 'utf8'), '# test\n');
+
+			// the provider's own token type and modifier come through by name
+			assert.deepEqual(await tokensOf(original), [[0, 0, 6, 'heading', ['shouted']]]);
+			assert.deepEqual(await tokensOf(modified), [[0, 0, 6, 'heading', ['shouted']], [2, 0, 3, 'string', []]]);
+
+			assert.ok((await hoversAt(modified, 0, 2)).some((text) => text === `asked of ${file.uri.fsPath}`));
+			assert.ok((await hoversAt(original, 0, 2)).some((text) => text === `asked of ${copy.uri.fsPath}`));
+
+			// a definition in the file that was asked is in the commit's document; any other is where it is
+			for (const [uri, asked] of [[modified, file], [original, copy]] as const) {
+				const found = await vscode.commands.executeCommand<(vscode.Location | vscode.LocationLink)[]>('vscode.executeDefinitionProvider', uri, new vscode.Position(0, 2));
+				const targets = found.map((l) => ('targetUri' in l ? l.targetUri : l.uri).toString());
+				assert.ok(targets.includes(uri.toString()), 'in the diff');
+				assert.ok(!targets.includes(asked.uri.toString()), 'not in the file that was asked');
+				assert.ok(found.some((l) => samePath(('targetUri' in l ? l.targetUri : l.uri).fsPath, path.join(root, 'src', 'a.ts'))));
+			}
+
+			// neither a block of moved code nor the missing side of an added file is a file at a commit
+			const added = (await api.views.commits.getChildren()).find((n) => label(n) === 'one a')!;
+			await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(added, 'src/one.ts', 'commits'));
+			const missing = (await diffNamed('one.ts')).original;
+			assert.equal(await api.languages.target((await editorOf(missing)).document), undefined);
+
+			// off: nothing is asked for a commit's document
+			await vscode.workspace.getConfiguration('betterdiff').update('languageFeatures.enabled', false, vscode.ConfigurationTarget.Global);
+			await until('language features off', () => !api.languages.enabled);
+			assert.equal(await api.languages.target(after), undefined);
+			assert.ok(!(await hoversAt(modified, 0, 2)).some((text) => text.startsWith('asked of ')));
+		} finally {
+			await vscode.workspace.getConfiguration('betterdiff').update('languageFeatures.enabled', undefined, vscode.ConfigurationTarget.Global);
+			providers.dispose();
+		}
+	});
+
+	test('a file at a commit that is edited is answered from a copy with the edit, and from the file on disk again once it is the same', async () => {
+		const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+		const providers = fileProviders('markdown');
+		try {
+			const commit = (await api.views.commits.getChildren()).find((n) => label(n) === 'one b')!;
+			await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(commit, 'README.md', 'commits'));
+			const { modified } = await diffNamed('README.md');
+			const editor = await editorOf(modified);
+			assert.deepEqual(await tokensOf(modified), [[0, 0, 6, 'heading', ['shouted']], [2, 0, 3, 'string', []]]);
+
+			// typed, not saved: positions are those of the text in the editor
+			assert.ok(await editor.edit((b) => b.insert(new vscode.Position(0, 0), '# typed\n')));
+			const edited = await until('a copy with the edit', async () => {
+				const target = await api.languages.target(editor.document);
+				return target && !samePath(target.uri.fsPath, path.join(root, 'README.md')) ? target : undefined;
+			});
+			assert.equal(edited.getText(), '# typed\n# test\n\none\n');
+			await until('tokens of the edited text', async () => (await tokensOf(modified)).length === 3);
+			assert.deepEqual(await tokensOf(modified), [[0, 0, 7, 'heading', ['shouted']], [1, 0, 6, 'heading', ['shouted']], [3, 0, 3, 'string', []]]);
+			assert.equal(fs.readFileSync(path.join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), '# test\n\none\n', 'the file on disk is as it was');
+
+			// the edit undone: the commit's text, which the file on disk has
+			await vscode.commands.executeCommand('workbench.action.files.revert');
+			await until('the file on disk again', async () => {
+				const target = !editor.document.isDirty && await api.languages.target(editor.document);
+				return target && samePath(target.uri.fsPath, path.join(root, 'README.md'));
+			});
+			assert.deepEqual(await tokensOf(modified), [[0, 0, 6, 'heading', ['shouted']], [2, 0, 3, 'string', []]]);
+		} finally {
+			await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			providers.dispose();
+		}
+	});
+
+	test('TypeScript at a commit: semantic tokens of the language server, and its own hovers once, not twice', async () => {
+		// a provider that would show in a hover if the file on disk's hovers were passed on
+		const providers = vscode.languages.registerHoverProvider({ scheme: 'file', language: 'typescript' }, { provideHover: (document) => new vscode.Hover(`asked of ${document.uri.fsPath}`) });
+		try {
+			const [, layer] = await api.views.stack.getChildren();
+			await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(layer, 'src/b.ts', 'stack'));
+			const diff = await diffNamed('b.ts (feature-1 ↔ feature-2)');
+			// "export const b = 2;" on the second line of both sides: the left side from a copy
+			for (const uri of [diff.original, diff.modified]) {
+				const tokens = await until(`the language server's tokens of ${uri.path}`, async () => {
+					const all = await tokensOf(uri);
+					return all.some(([, , , type]) => type === 'variable') ? all : undefined;
+				}, 60000);
+				const b = tokens.find(([line, character]) => line === 1 && character === 13);
+				assert.deepEqual(b?.slice(2, 4), [1, 'variable']);
+				assert.ok(b[4].includes('declaration') && b[4].includes('readonly'), b[4].join());
+			}
+			assert.ok((await tokensOf(diff.modified)).some(([line, , , type]) => line === 3 && type === 'function'), 'alpha, which only the right side has');
+
+			const hovers = await until('the language\'s own hover', async () => {
+				const texts = await hoversAt(diff.modified, 1, 13);
+				return texts.length ? texts : undefined;
+			}, 30000);
+			assert.ok(hovers.some((text) => text.includes('const b')), hovers.join());
+			assert.ok(!hovers.some((text) => text.startsWith('asked of ')), 'only highlighting is passed on for TypeScript');
+		} finally {
+			providers.dispose();
+		}
+	});
+
+	test('with editing off, a side that is the same as the file on disk is the file on disk, until the file changes', async () => {
+		const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+		const readme = path.join(root, 'README.md');
+		const setting = (key: string, value: boolean | undefined) => vscode.workspace.getConfiguration('betterdiff').update(key, value, vscode.ConfigurationTarget.Global);
+		const open = async () => {
+			const commit = (await api.views.commits.getChildren()).find((n) => label(n) === 'one b')!;
+			const file = await fileIn(commit, 'README.md', 'commits');
+			await vscode.commands.executeCommand('betterdiff.openFile', file);
+			return { file, diff: await diffNamed('README.md') };
+		};
+		try {
+			// editable (the default): the right side is the commit's document, where a save asks where it goes
+			assert.equal((await open()).diff.modified.scheme, 'betterdiff');
+
+			await setting('edit.enabled', false);
+			await until('editing off', () => !api.opener.editable);
+			const { file, diff } = await open();
+			assert.equal(diff.original.scheme, 'betterdiff', 'the commit before had another text');
+			assert.equal(diff.modified.scheme, 'file');
+			assert.ok(samePath(diff.modified.fsPath, readme));
+			assert.match(diff.label, /^README\.md \(/, 'named for the commits all the same');
+			assert.equal(api.opener.active(), file);
+			assert.equal(api.opener.sides(file).onDisk, 'right');
+
+			// the file changes on disk: the diff is of the commit, so its side is the commit's file again
+			fs.writeFileSync(readme, lines('# test', '', 'one', 'changed on disk'));
+			const again = await until('the commit\'s file in the diff', () => {
+				const now = activeDiff();
+				return now?.modified.scheme === 'betterdiff' && now.label.startsWith('README.md') ? now : undefined;
+			});
+			assert.equal((await editorOf(again.modified)).document.getText(), lines('# test', '', 'one'));
+			await until('the diff known as the file\'s', () => api.opener.active() === file);
+			assert.equal(api.opener.sides(file).onDisk, undefined);
+			const tabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.label.startsWith('README.md'));
+			assert.equal(tabs.length, 1, 'in place of the tab it was in');
+			// and opened now, it is the commit's file from the start
+			assert.equal((await open()).diff.modified.scheme, 'betterdiff');
+
+			// the setting off: the commit's document, the same as the file on disk or not
+			git(root, 'checkout', '-q', '--', 'README.md');
+			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+			await setting('languageFeatures.fileOnDisk', false);
+			await until('the setting read', () => api.opener.onDisk === undefined);
+			assert.equal((await open()).diff.modified.scheme, 'betterdiff');
+		} finally {
+			git(root, 'checkout', '-q', '--', 'README.md');
+			await setting('edit.enabled', undefined);
+			await setting('languageFeatures.fileOnDisk', undefined);
+			await api.refresh();
+		}
+	});
+
 	test('the working tree is the right side of the branch comparison, as the real file', async () => {
 		const [base] = await api.views.branch.getChildren();
 		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(base, 'src/deep/nested/three.ts', 'branch'));

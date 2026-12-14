@@ -141,6 +141,57 @@ rewritten commits move along when `rebase.updateRefs` is on, as they do in a reb
 `betterdiff.edit.saveTo` picks one without asking (auto save needs that: it doesn't ask), and
 `betterdiff.edit.enabled` turns editing off. The left side is always read-only.
 
+## Language features in a commit's file
+
+A language's extension mostly works on files on disk. A file as it is at a commit is not one, so
+on its own it gets the colors of its grammar and little else: no semantic highlighting, no hovers,
+no Go to Definition. Two things bring those back.
+
+**The file on disk, where it is the same.** A side of a diff of commits whose file is the same on
+disk as at the commit is shown as the file on disk, which has everything its language's extension
+does for a file of the workspace (diagnostics, references, completions). The tab is still named
+for the two commits. Once the file on disk changes (an edit saved, a checkout), the diff opens the
+commit's file there again, since it is a diff of the commit. This never applies to the right side
+while it can be edited, where a save is asked where it goes (above): with
+`betterdiff.edit.enabled` off, the right side is the file on disk itself, and a save goes to the
+disk. `betterdiff.languageFeatures.fileOnDisk` turns it off.
+
+**Passed on, for the rest.** For a commit's document, semantic highlighting, hovers and Go to
+Definition (also Type Definition, Declaration and Implementations) are asked of a file on disk
+with the same text, and the answers shown in the diff:
+
+- the file in the working tree, when it is the same as at the commit (compared as git stores
+  them, so line endings a checkout converts don't count). This is the usual case for the right
+  side of a commit nothing has changed since, and the answers are as good as in the file itself;
+- or else a copy of the commit's file, kept in a folder of the extension's storage under the path
+  it has in the repository. The copy is alone there: the files beside it in the repository are
+  not, nor is the project's configuration above it, so what it imports or includes from them may
+  not be found, and the highlighting can be partial. While the right side is being edited, the
+  copy has the text in the editor.
+
+A definition in the file itself stays in the diff; one in another file opens that file as it is on
+disk now, which may not be how it was at the commit. Nothing is passed on for a block of moved
+code or the empty side of an added or deleted file.
+
+What to know:
+
+- A copy is a file a language's extension has open, so what that extension reports about it (an
+  import it can't find, say) may show in the Problems view under the copy's path, until the copy
+  is closed a few minutes after the diff. The copies are deleted when the extension starts and
+  stops.
+- A language server that is still starting has no highlighting yet: it is asked again a few
+  times over the next half minute. Highlighting it refines later on its own (once it has read the
+  whole project, say) shows the next time the diff is asked for it, e.g. when it is opened again.
+- Some languages' extensions already answer hovers and Go to Definition in a commit's file
+  (TypeScript and JavaScript do, from the file alone). For those in
+  `betterdiff.languageFeatures.highlightOnly` only the highlighting is passed on, so nothing
+  shows twice; add a language there when you see its hovers doubled.
+- An extension with a setting to serve documents that are not files on disk may do better than a
+  copy can, and works in the built-in Git diffs too. An extension that only reports problems (a
+  linter, a type checker) has nothing to pass on.
+
+`betterdiff.languageFeatures.enabled` turns the passing on off.
+
 ## Moved code
 
 Like `git diff --color-moved=dimmed-zebra --color-moved-ws=allow-indentation-change`, in the diff
@@ -170,6 +221,9 @@ Colors: `betterdiff.movedBackground`, `betterdiff.movedAlternateBackground`,
 | `betterdiff.review.dimReviewed` | `true` | Dim the lines reviewed commits wrote. |
 | `betterdiff.edit.enabled` | `true` | The right side of a diff of commits can be edited. |
 | `betterdiff.edit.saveTo` | `ask` | `ask`, `workingTree`, `fixupTip`, `fixup` or `amend`: where a save of an edited file of a commit goes. |
+| `betterdiff.languageFeatures.enabled` | `true` | Semantic highlighting, hovers and Go to Definition in a commit's file, passed on from a file on disk with the same text. |
+| `betterdiff.languageFeatures.highlightOnly` | TypeScript, JavaScript | Languages that only get the highlighting passed on: their extension answers the rest itself. |
+| `betterdiff.languageFeatures.fileOnDisk` | `true` | Show the file on disk as a side of a diff of commits when it is the same as at the commit (not the right side while it can be edited). |
 | `betterdiff.moves.enabled` | `true` | |
 | `betterdiff.moves.minLines` / `minCharacters` / `bridgeLines` | 3 / 20 / 2 | What counts as a moved block. |
 

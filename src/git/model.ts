@@ -325,6 +325,20 @@ export async function fileAt(git: Git, rev: string, path: string): Promise<strin
 	return await tryRun(git, ['show', `${rev}:${path.replace(/\\/g, '/')}`]) ?? '';
 }
 
+/**
+ * Is the file on disk at `path` (relative to the root) the one `rev` has there. They are compared
+ * as git stores them, so a checkout that converts line endings is still the same file. False for
+ * a path that is not a file on both sides.
+ */
+export async function sameOnDisk(git: Git, rev: string, path: string): Promise<boolean> {
+	path = path.replace(/\\/g, '/');
+	const [stored, onDisk] = await Promise.all([
+		tryRun(git, ['rev-parse', '--verify', '--quiet', `${rev}:${path}`]),
+		tryRun(git, ['hash-object', '--', path]),
+	]);
+	return !!stored?.trim() && stored.trim() === onDisk?.trim();
+}
+
 /** An entry of a tree: a file (`blob`), a folder (`tree`) or a submodule (`commit`). */
 export interface TreeEntry {
 	/** relative to the root */

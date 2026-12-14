@@ -8,6 +8,16 @@
 - Refreshing the views starts git far fewer times: the refs are listed once, the stack is worked
   out from one listing of the commits above the base branch, and a comparison's files and line
   counts come from one command.
+- Language features in a file at a commit: semantic highlighting, hovers and Go to Definition
+  (also Type Definition, Declaration, Implementations) are asked of a file on disk with the same
+  text and shown in the diff. That file is the one in the working tree when it is the same as at
+  the commit, or else a copy of the commit's file kept in the extension's storage, about which a
+  language server knows less. `betterdiff.languageFeatures.enabled` turns it off;
+  `betterdiff.languageFeatures.highlightOnly` lists the languages whose extension answers hovers
+  and definitions there itself (TypeScript and JavaScript to start with).
+- A side of a diff of commits that is the same as the file on disk is shown as the file on disk,
+  with all its language's extension does there, until the file changes. Not the right side while
+  it can be edited. `betterdiff.languageFeatures.fileOnDisk` turns it off.
 
 ## 0.1.4
 

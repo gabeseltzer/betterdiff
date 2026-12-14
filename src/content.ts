@@ -6,6 +6,7 @@
 import * as vscode from 'vscode';
 import type { Git } from './git/exec';
 import { entriesIn, entryAt, fileAt } from './git/model';
+import { fnv1a } from './language/mirror';
 
 export const SCHEME = 'betterdiff';
 
@@ -46,11 +47,7 @@ const query = (uri: vscode.Uri): Query => {
 // diff is the same file to it, and both get the symbols of whichever side it read last.
 function makeUri(path: string, q: Query): vscode.Uri {
 	const json = JSON.stringify(q);
-	let hash = 0x811c9dc5;
-	for (let i = 0; i < json.length; i++) {
-		hash = Math.imul(hash ^ json.charCodeAt(i), 0x01000193);
-	}
-	return vscode.Uri.from({ scheme: SCHEME, authority: (hash >>> 0).toString(16).padStart(8, '0'), path: '/' + path, query: json });
+	return vscode.Uri.from({ scheme: SCHEME, authority: fnv1a(json), path: '/' + path, query: json });
 }
 
 /** `path` (relative to `root`) as it is at `rev`. */
@@ -66,6 +63,12 @@ export function emptyUri(root: string, path: string, vs: string): vscode.Uri {
 /** `path` as it is at the commit `rev`, to edit: the right side of a diff of commits. */
 export function editableUri(root: string, rev: string, path: string, vs: string): vscode.Uri {
 	return makeUri(path, { root, rev, vs, edit: 1 });
+}
+
+/** The file at a commit that `uri` is: its repository, the commit, and its path relative to the root. */
+export function revisionOf(uri: vscode.Uri): { root: string; rev: string; path: string } | undefined {
+	const q: Query = uri.scheme === SCHEME ? query(uri) : {};
+	return q.root && q.rev && q.block === undefined ? { root: q.root, rev: q.rev, path: uri.path.slice(1) } : undefined;
 }
 
 export const isEditable = (uri: vscode.Uri) => uri.scheme === SCHEME && query(uri).edit === 1;

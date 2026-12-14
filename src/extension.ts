@@ -5,7 +5,8 @@ import { DiffOpener } from './diffOpener';
 import { EditSaver, type SaveTo, type Saved } from './edit';
 import { type PullRequest, openPullRequests } from './git/github';
 import { tryRun } from './git/exec';
-import { checkoutBranch, short } from './git/model';
+import { checkoutBranch, sameOnDisk, short } from './git/model';
+import { LanguageForwarder } from './language/forward';
 import type { MoveIndex } from './moves/annotate';
 import { MoveDecorator } from './moves/decorator';
 import { MovesService } from './moves/service';
@@ -48,6 +49,7 @@ export interface Api {
 	readonly decorator: MoveDecorator;
 	readonly review: ReviewController;
 	readonly saver: EditSaver;
+	readonly languages: LanguageForwarder;
 	readonly reviewDecorator: ReviewDecorator;
 	readonly repositories: Repositories;
 	refresh(): Promise<void>;
@@ -122,6 +124,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	};
 	const opener = new DiffOpener(content, decorator, movesFor, { decorator: reviewDecorator, lines: reviewedLines });
 	opener.editable = config().get('edit.enabled', true);
+	// A file at a commit that is the same as the file on disk has what a language's extension
+	// knows of that file: as the side of the diff itself, or passed on to the commit's document.
+	const sameFile = (root: string, rev: string, file: string) => sameOnDisk(repos.git(root), rev, file);
+	const languages = new LanguageForwarder(context.storageUri ?? context.globalStorageUri, sameFile);
+	const configureLanguages = () => {
+		opener.onDisk = config().get('languageFeatures.fileOnDisk', true) ? sameFile : undefined;
+		languages.enabled = config().get('languageFeatures.enabled', true);
+		languages.highlightOnly = config().get<string[]>('languageFeatures.highlightOnly', []);
+		languages.refresh();
+	};
+	configureLanguages();
 
 	// open pull requests per repository, asked for at most every few minutes
 	const prCache = new Map<string, { at: number; prs: Promise<PullRequest[] | undefined> }>();
@@ -371,7 +384,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	};
 
 	context.subscriptions.push(
-		repos, decorator, reviewDecorator, opener, saver, ...Object.values(views), repositoriesView,
+		repos, decorator, reviewDecorator, opener, saver, languages, ...Object.values(views), repositoriesView,
 		vscode.commands.registerCommand('betterdiff.save', () => saver.saveActive()),
 		repositoriesView.onDidChangeVisibility(showActiveRepository),
 		vscode.commands.registerCommand('betterdiff.worktree.open', openFolder(false)),
@@ -389,6 +402,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			if (e.affectsConfiguration('betterdiff')) {
 				decorator.enabled = config().get('moves.enabled', true);
 				opener.editable = config().get('edit.enabled', true);
+				configureLanguages();
 				void vscode.commands.executeCommand('setContext', 'betterdiff.commitPicked', picked !== undefined && scopeFiles() !== 'off');
 				refreshViews();
 				opener.redecorate();
@@ -510,7 +524,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 
 	await repos.discover();
 	followSourceControl(context, repos);
-	return { views: providers, graph, opener, decorator, review, saver, reviewDecorator, repositories: repos, refresh: () => repos.discover() };
+	return { views: providers, graph, opener, decorator, review, saver, languages, reviewDecorator, repositories: repos, refresh: () => repos.discover() };
 }
 
 /**
