@@ -138,6 +138,8 @@
 		if (review && !review.folded) {
 			const act = el('span', 'act');
 			act.title = 'Set review base here: this commit and those below it leave the branch comparison';
+			// its own menu (to hide it), not the commit's: what the row says is inherited, so say otherwise
+			act.dataset.vscodeContext = JSON.stringify({ webviewSection: 'baseAction', betterdiffSha: false });
 			act.append(flag(), el('span', 'act-label', 'Set base here'));
 			div.append(act);
 		}

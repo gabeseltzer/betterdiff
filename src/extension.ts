@@ -6,6 +6,7 @@ import { EditSaver, type SaveTo, type Saved } from './edit';
 import { type PullRequest, openPullRequests } from './git/github';
 import { tryRun } from './git/exec';
 import { checkoutBranch, sameOnDisk, short } from './git/model';
+import { type RebaseStart, interactiveRebase } from './git/rebase';
 import { LanguageForwarder } from './language/forward';
 import type { MoveIndex } from './moves/annotate';
 import { MoveDecorator } from './moves/decorator';
@@ -378,6 +379,38 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		}
 	};
 
+	// An interactive rebase of what is checked out, from a commit's row in the Commits view. It
+	// runs in a terminal: git's editor for the todo list, and a conflict, are a person's to answer.
+	const rebase = onCommit(async (sha) => {
+		const root = repos.active;
+		if (!root) {
+			return;
+		}
+		const plan = await interactiveRebase(repos.git(root), sha, {
+			start: config().get<RebaseStart>('rebase.start', 'beforeCommit'), autosquash: config().get('rebase.autosquash', false),
+		});
+		if (typeof plan === 'string') {
+			void vscode.window.showWarningMessage(`Can't start an interactive rebase: ${plan}`);
+			return;
+		}
+		const terminal = vscode.window.createTerminal({ name: 'Interactive Rebase', cwd: root, iconPath: new vscode.ThemeIcon('git-commit') });
+		terminal.show();
+		terminal.sendText(`git ${plan.args.join(' ')}`);
+	});
+
+	// From the "Set base here" button's own context menu: the commit's context menu alone offers
+	// it from then on. Written where the setting is set now, or a workspace's value would win.
+	const hideBaseAction = async () => {
+		const c = config();
+		const was = c.inspect<string>('review.baseAction');
+		const target = was?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+		await c.update('review.baseAction', 'menu', target);
+		const undo = await vscode.window.showInformationMessage('The button is hidden: Set Review Base Here is in a commit\'s context menu. The setting betterdiff.review.baseAction brings the button back.', 'Undo');
+		if (undo) {
+			await config().update('review.baseAction', target === vscode.ConfigurationTarget.Workspace ? was?.workspaceValue : was?.globalValue, target);
+		}
+	};
+
 	const toggle = async (key: string, values: [unknown, unknown]) => {
 		const c = config();
 		await c.update(key, c.get(key) === values[0] ? values[1] : values[0], vscode.ConfigurationTarget.Global);
@@ -462,6 +495,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		}),
 		vscode.commands.registerCommand('betterdiff.review.showAmended', onCommit(showAmended)),
 		vscode.commands.registerCommand('betterdiff.review.clearPick', () => pick(undefined)),
+		vscode.commands.registerCommand('betterdiff.review.hideBaseAction', hideBaseAction),
+		// one command per title: the menu shows the one `betterdiff.rebase.start` is set to
+		vscode.commands.registerCommand('betterdiff.rebase.beforeCommit', rebase),
+		vscode.commands.registerCommand('betterdiff.rebase.atCommit', rebase),
 		vscode.commands.registerCommand('betterdiff.toggleFileLayout', () => toggle('fileLayout', ['tree', 'list'])),
 		vscode.commands.registerCommand('betterdiff.toggleWorkingTree', () => toggle('includeWorkingTree', [true, false])),
 		vscode.commands.registerCommand('betterdiff.toggleConflictView', () => toggle('conflicts.openIn', ['mergeEditor', 'diff'])),

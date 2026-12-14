@@ -40,7 +40,8 @@ export class RepositoriesProvider implements vscode.TreeDataProvider<RepoRoot> {
 		const item = new vscode.TreeItem(path.basename(entry.root), this.getChildren(entry).length > 0 ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
 		item.id = entry.root;
 		item.description = describeRoot(entry);
-		item.tooltip = entry.root;
+		// both in full: a narrow panel cuts the row's short
+		item.tooltip = [entry.root, describeRoot(entry)].filter(Boolean).join('\n');
 		item.iconPath = new vscode.ThemeIcon(rootIcon(entry));
 		item.contextValue = entry.linked ? 'betterdiff.root.worktree' : 'betterdiff.root.repository';
 		item.command = { command: 'betterdiff.selectRepository', title: 'Show in Better Diff', arguments: [entry.root] };

@@ -83,7 +83,8 @@ and tick files off in the branch as a whole, independently.
   base branch starts; at first, the merge base, or for a branch stacked on another, the tip of
   the branch below (and it follows that branch as it changes). When reviewed commits sit right above it, the line
   offers **Fold n reviewed**: they leave the comparison. **Set Review Base Here** (on the commit
-  under the pointer, or in its context menu) puts the line anywhere, reviewed or not;
+  under the pointer, or in its context menu) puts the line anywhere, reviewed or not; the button
+  under the pointer has a context menu of its own that hides it, leaving the commit's;
   **Reset Review Base to Merge Base** puts it at the merge base with the base branch: on a
   stacked branch, that brings in the whole stack below. Wherever you put it is kept per branch,
   so it is there again when you come back to the branch. **Reset Review Base to the Branch
@@ -140,6 +141,24 @@ rewritten commits move along when `rebase.updateRefs` is on, as they do in a reb
 
 `betterdiff.edit.saveTo` picks one without asking (auto save needs that: it doesn't ask), and
 `betterdiff.edit.enabled` turns editing off. The left side is always read-only.
+
+## Rebasing interactively
+
+A commit's context menu in the Commits view starts `git rebase --interactive` from it, in a
+terminal: the todo list opens in git's own editor (`sequence.editor`, `core.editor`), and a
+conflict is resolved there or in the Source Control view, as in any rebase. The commit has to be
+in the history of what is checked out, with no merge, rebase, cherry-pick or revert under way.
+
+`betterdiff.rebase.start` says where from, and the menu's entry is named after it:
+
+- `beforeCommit` (**Rebase Interactively from Before This Commit**): the commit is the first line
+  of the todo list, so it can be reworded, edited, squashed or dropped with the ones after it.
+- `atCommit` (**Rebase Interactively onto This Commit**): the commit is what the rebase is onto
+  and stays as it is; the todo list has only the commits after it, as with `git rebase -i <commit>`.
+
+`betterdiff.rebase.autosquash` adds `--autosquash`, which moves `fixup!` and `squash!` commits (a
+save to a fixup commit makes those) to the commits they are for. Off, git's own `rebase.autoSquash`
+decides.
 
 ## Language features in a commit's file
 
@@ -221,6 +240,8 @@ Colors: `betterdiff.movedBackground`, `betterdiff.movedAlternateBackground`,
 | `betterdiff.review.dimReviewed` | `true` | Dim the lines reviewed commits wrote. |
 | `betterdiff.edit.enabled` | `true` | The right side of a diff of commits can be edited. |
 | `betterdiff.edit.saveTo` | `ask` | `ask`, `workingTree`, `fixupTip`, `fixup` or `amend`: where a save of an edited file of a commit goes. |
+| `betterdiff.rebase.start` | `beforeCommit` | `beforeCommit` or `atCommit`: where the interactive rebase of a commit's context menu starts. |
+| `betterdiff.rebase.autosquash` | `false` | Start that rebase with `--autosquash`. |
 | `betterdiff.languageFeatures.enabled` | `true` | Semantic highlighting, hovers and Go to Definition in a commit's file, passed on from a file on disk with the same text. |
 | `betterdiff.languageFeatures.highlightOnly` | TypeScript, JavaScript | Languages that only get the highlighting passed on: their extension answers the rest itself. |
 | `betterdiff.languageFeatures.fileOnDisk` | `true` | Show the file on disk as a side of a diff of commits when it is the same as at the commit (not the right side while it can be edited). |

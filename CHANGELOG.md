@@ -1,5 +1,19 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- A commit's context menu in the Commits view starts an interactive rebase from it, in a terminal.
+  `betterdiff.rebase.start` says where from: before the commit (the default; the commit is in the
+  todo list) or at it (the rebase is onto the commit). `betterdiff.rebase.autosquash` adds
+  `--autosquash`.
+- The "Set base here" button of a commit in the Commits view has a context menu of its own that
+  hides it, by setting `betterdiff.review.baseAction` to `menu`.
+- The tooltip of a repository or worktree in the Repositories view has, under its path, the full
+  name of the branch checked out (a narrow panel cuts the row's short).
+
 ## 0.1.5
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a

@@ -243,6 +243,21 @@
 				"icon": "$(diff)"
 			},
 			{
+				"command": "betterdiff.review.hideBaseAction",
+				"title": "Hide the “Set Base Here” Button",
+				"category": "Better Diff"
+			},
+			{
+				"command": "betterdiff.rebase.beforeCommit",
+				"title": "Rebase Interactively from Before This Commit",
+				"category": "Better Diff"
+			},
+			{
+				"command": "betterdiff.rebase.atCommit",
+				"title": "Rebase Interactively onto This Commit",
+				"category": "Better Diff"
+			},
+			{
 				"command": "betterdiff.worktree.open",
 				"title": "Open Worktree in Current Window",
 				"category": "Better Diff"
@@ -351,6 +366,18 @@
 				},
 				{
 					"command": "betterdiff.review.showAmended",
+					"when": "false"
+				},
+				{
+					"command": "betterdiff.review.hideBaseAction",
+					"when": "false"
+				},
+				{
+					"command": "betterdiff.rebase.beforeCommit",
+					"when": "false"
+				},
+				{
+					"command": "betterdiff.rebase.atCommit",
 					"when": "false"
 				},
 				{
@@ -574,6 +601,21 @@
 					"group": "2_pr@1"
 				},
 				{
+					"command": "betterdiff.review.hideBaseAction",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'baseAction'",
+					"group": "0_review@1"
+				},
+				{
+					"command": "betterdiff.rebase.beforeCommit",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'commit' && config.betterdiff.rebase.start != 'atCommit'",
+					"group": "3_rebase@1"
+				},
+				{
+					"command": "betterdiff.rebase.atCommit",
+					"when": "webviewId == 'betterdiff.commits' && webviewSection == 'commit' && config.betterdiff.rebase.start == 'atCommit'",
+					"group": "3_rebase@1"
+				},
+				{
 					"command": "betterdiff.copySha",
 					"when": "webviewId == 'betterdiff.commits' && betterdiffSha",
 					"group": "9_copy@1"
@@ -778,7 +820,7 @@
 						"Nothing on the row: only the commit's context menu."
 					],
 					"default": "label",
-					"markdownDescription": "How a commit of the Commits view offers **Set Review Base Here**. The context menu has it either way."
+					"markdownDescription": "How a commit of the Commits view offers **Set Review Base Here**. The context menu has it either way. The button's own context menu hides it (sets this to `menu`)."
 				},
 				"betterdiff.review.scopeFiles": {
 					"type": "string",
@@ -827,6 +869,24 @@
 					"type": "boolean",
 					"default": true,
 					"markdownDescription": "When a side of a diff of commits is the same as the file on disk, show the file on disk there: it has everything its language's extension does for a file of the workspace. The diff opens the commit's file again once the file on disk changes. Not the right side while it can be edited (see `#betterdiff.edit.enabled#`), where a save is asked where it goes; with editing off, the right side is the file on disk itself, and a save goes to the disk."
+				},
+				"betterdiff.rebase.start": {
+					"type": "string",
+					"enum": [
+						"beforeCommit",
+						"atCommit"
+					],
+					"enumDescriptions": [
+						"Before the commit: it is the first line of the todo list, so it can be reworded, edited, squashed or dropped too.",
+						"At the commit: it is what the rebase is onto, and stays as it is. The todo list has only the commits after it (as `git rebase -i <commit>`)."
+					],
+					"default": "beforeCommit",
+					"markdownDescription": "Where the interactive rebase in a commit's context menu (Commits view) starts. The menu's entry is named after it. The rebase runs in a terminal, with the todo list in git's own editor (`sequence.editor`, `core.editor`)."
+				},
+				"betterdiff.rebase.autosquash": {
+					"type": "boolean",
+					"default": false,
+					"markdownDescription": "Start the interactive rebase with `--autosquash`: `fixup!` and `squash!` commits are moved in the todo list to the commits they are for. Off, git's own `rebase.autoSquash` decides."
 				},
 				"betterdiff.edit.saveTo": {
 					"type": "string",

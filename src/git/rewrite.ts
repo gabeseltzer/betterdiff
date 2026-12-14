@@ -42,6 +42,22 @@ export interface CommitTarget {
 
 const count = async (git: Git, ...args: string[]) => Number((await tryRun(git, ['rev-list', '--count', ...args]))?.trim() ?? 0);
 
+export const UNDER_WAY = 'A merge, rebase, cherry-pick or revert is under way.';
+
+/**
+ * Whether one of those is under way in the worktree whose own directory (`git rev-parse
+ * --absolute-git-dir`) is `gitDir`: by what git leaves there meanwhile.
+ */
+export async function underWay(gitDir: string | undefined): Promise<boolean> {
+	const dir = gitDir?.trim();
+	if (!dir) {
+		return false;
+	}
+	const left = await Promise.all(['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']
+		.map((name) => fs.stat(path.join(dir, name)).then(() => true, () => false)));
+	return left.some(Boolean);
+}
+
 /**
  * The commit `rev` as one an edit can be committed to, or why it can't be: it has to be in the
  * history of what is checked out, with no merges after it, and nothing else under way.
@@ -60,9 +76,7 @@ export async function commitTarget(git: Git, rev: string): Promise<CommitTarget 
 		// the history is a line: what no remote has is the newest of it
 		count(git, '--max-count=1', sha, '--not', '--remotes'),
 		count(git, `${sha}..${head}`, '--not', '--remotes'),
-		// what git leaves in the worktree's own directory while one of these is under way
-		Promise.all(['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']
-			.map((name) => (gitDir ? fs.stat(path.join(gitDir.trim(), name)).then(() => true, () => false) : false))),
+		underWay(gitDir),
 	]);
 	if (base?.trim() !== sha) {
 		return `${short(sha)} is not in the history of what is checked out.`;
@@ -70,8 +84,8 @@ export async function commitTarget(git: Git, rev: string): Promise<CommitTarget 
 	if (merges > 0) {
 		return `There are merge commits after ${short(sha)}.`;
 	}
-	if (busy.some(Boolean)) {
-		return 'A merge, rebase, cherry-pick or revert is under way.';
+	if (busy) {
+		return UNDER_WAY;
 	}
 	return { sha, short: short(sha), subject: subject?.trim() ?? '', later, pushed: { self: selfLocal === 0, later: later - laterLocal } };
 }
