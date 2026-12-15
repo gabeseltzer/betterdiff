@@ -1,5 +1,15 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- The Commits view leaves out a branch of the stack that wasn't restacked after a rebase (one
+  above the branch checked out that doesn't contain it, or one below that it isn't on) instead of
+  drawing it as a second history with the rebased commits twice, and says so above the graph:
+  `<branch> needs restacking`.
+
 ## 0.1.7
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a

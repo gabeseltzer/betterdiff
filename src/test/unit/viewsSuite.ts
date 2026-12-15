@@ -103,7 +103,9 @@ export function viewsSuite(part: number): void {
 
 		test(1)('Commits: the graph of the whole stack, down to where it forks from the base branch', async () => {
 			const line = (r: RowModel) => [r.subject, ...r.badges.map((b) => `[${b.label}${b.current ? '*' : ''}]`)].join(' ');
-			const rows = graphRows(await commitGraph(context(TREE)));
+			const whole = await commitGraph(context(TREE));
+			assert.equal(whole.notes, undefined);
+			const rows = graphRows(whole);
 			assert.deepEqual(rows.map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c [feature-1]', 'one b', 'one a', 'base [origin/master]']);
 			assert.deepEqual(rows.map((r) => r.kind), ['commit', 'commit', 'commit', 'commit', 'commit', 'boundary']);
 			// one lane, a color per branch of the stack
@@ -134,6 +136,35 @@ export function viewsSuite(part: number): void {
 				repo.write({ 'src/wip.ts': null });
 				repo.git('checkout', '-q', 'feature-3');
 				repo.git('branch', '-q', '-D', 'side');
+			}
+		});
+
+		test(1)('Commits: a branch of the stack that was not restacked after a rebase is left out, and said so', async () => {
+			const line = (r: RowModel) => [r.subject, ...r.badges.map((b) => `[${b.label}${b.current ? '*' : ''}]`)].join(' ');
+			const pr = (number: number, head: string, base: string): PullRequest => ({ number, title: `PR ${number}`, head, base, url: `https://example.test/${number}`, draft: false });
+			// feature-4's pull request is on feature-3, but it was built on feature-3 before a rebase:
+			// it has its own copy of "three a", not feature-3's
+			repo.git('checkout', '-q', '-b', 'feature-4', 'feature-2');
+			repo.commit('three a', { 'src/deep/nested/three.ts': lines('export const three = 3;', '// old') });
+			repo.commit('four a', { 'src/four.ts': lines('export const four = 4;') });
+			repo.git('checkout', '-q', 'feature-3');
+			try {
+				const graph = await commitGraph(context(TREE, [pr(4, 'feature-4', 'feature-3')]));
+				assert.deepEqual(graphRows(graph).map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c [feature-1]', 'one b', 'one a', 'base [origin/master]']);
+				assert.deepEqual(graph.notes?.map((n) => `${n.label}: ${n.description}`), ["feature-4 needs restacking: it doesn't contain feature-3: left out"]);
+
+				// below HEAD: feature-1 got a commit feature-3 doesn't have
+				repo.git('checkout', '-q', 'feature-1');
+				repo.commit('one d', { 'src/one.ts': lines('export const one = 1;', 'export const uno = 1;', 'export const eins = 1;') });
+				repo.git('checkout', '-q', 'feature-3');
+				const prs = [pr(1, 'feature-1', 'master'), pr(2, 'feature-2', 'feature-1'), pr(3, 'feature-3', 'feature-2')];
+				const below = await commitGraph(context(TREE, prs));
+				assert.deepEqual(graphRows(below).map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c', 'one b', 'one a', 'base [origin/master]']);
+				assert.deepEqual(below.notes?.map((n) => n.label), ['feature-1 needs restacking']);
+			} finally {
+				repo.git('checkout', '-q', 'feature-3');
+				repo.git('branch', '-q', '-D', 'feature-4');
+				repo.git('branch', '-q', '-f', 'feature-1', 'feature-1~1');
 			}
 		});
 

@@ -132,6 +132,7 @@ export class GraphView implements vscode.WebviewViewProvider {
 			} else {
 				rows = graphRows(graph);
 				divider = dividerModel(graph);
+				said = graph.notes ?? [];
 			}
 		} catch (e) {
 			said = [{ kind: 'message', id: 'commits/error', label: e instanceof Error ? e.message : String(e) }];

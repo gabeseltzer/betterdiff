@@ -238,6 +238,8 @@ export interface CommitGraph {
 	colors: Map<string, LaneColor>;
 	/** what to say when there is no graph to draw */
 	empty?: MessageNode[];
+	/** said above the graph: the stack's branches it leaves out */
+	notes?: MessageNode[];
 	divider?: ReviewDivider;
 }
 
@@ -264,25 +266,56 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 	const badge = (sha: string, b: GraphBadge) => badges.set(sha, [...(badges.get(sha) ?? []), b]);
 	const tips = new Set([head.sha]);
 	colors.set(head.sha, 'ref');
+	// the stack's branches, top first, with the commit each is at
+	const stacked: { layer: StackLayer; sha: string }[] = [];
 	if (head.branch && head.branch !== trunk) {
 		const { layers } = await stackOf(ctx, head.branch, base, trunk);
-		let rotating = 0;
 		for (const layer of [...layers].reverse()) {
 			const ref = layer.current ? head.branch : await branchRef(git, layer.branch);
 			const sha = ref && await resolve(git, ref);
 			if (!sha) {
 				continue; // a pull request's branch that isn't fetched
 			}
-			const color: LaneColor = layer.current ? 'ref' : rotating++ % LANE_COLORS;
 			tips.add(sha);
-			if (!colors.has(sha)) {
-				colors.set(sha, color);
-			}
-			badge(sha, { label: layer.branch, color, branch: layer.branch, current: layer.current, pr: layer.pr });
+			stacked.push({ layer, sha });
 		}
 	} else if (head.branch) {
 		badge(head.sha, { label: head.branch, color: 'ref', current: true });
 	}
+
+	const log = await graphLog(git, [...tips], base);
+	// A branch the stack (its pull request, mostly) puts above HEAD that doesn't contain it, or
+	// below HEAD that HEAD doesn't contain, wasn't restacked after a rebase: drawn, it is a
+	// second history beside ours, with the rebased commits twice. It is left out, and said so.
+	const parentsOf = new Map(log.filter((c) => !c.boundary).map((c) => [c.sha, c.parents]));
+	const reach = (from: Iterable<string>) => {
+		const seen = new Set<string>();
+		const todo = [...from];
+		for (let sha = todo.pop(); sha !== undefined; sha = todo.pop()) {
+			if (!seen.has(sha)) {
+				seen.add(sha);
+				todo.push(...parentsOf.get(sha) ?? []);
+			}
+		}
+		return seen;
+	};
+	const belowHead = reach([head.sha]);
+	const currentDepth = stacked.find((s) => s.layer.current)?.layer.depth ?? 0;
+	const apart = stacked.filter(({ layer, sha }) => !layer.current && (layer.depth > currentDepth ? !reach([sha]).has(head.sha) : !belowHead.has(sha)));
+	const kept = stacked.filter((s) => !apart.includes(s));
+	let rotating = 0;
+	for (const { layer, sha } of kept) {
+		const color: LaneColor = layer.current ? 'ref' : rotating++ % LANE_COLORS;
+		if (!colors.has(sha)) {
+			colors.set(sha, color);
+		}
+		badge(sha, { label: layer.branch, color, branch: layer.branch, current: layer.current, pr: layer.pr });
+	}
+	const drawn = apart.length ? reach([head.sha, ...kept.map((s) => s.sha)]) : undefined;
+	const notes = apart.map(({ layer }) => message(`commits/apart:${layer.branch}`, `${layer.branch} needs restacking`, {
+		description: layer.depth > currentDepth ? `it doesn't contain ${head.branch}: left out` : `${head.branch} isn't on it: left out`,
+		icon: 'warning',
+	}));
 
 	const upstream = head.branch && await upstreamOf(git, head.branch);
 	const upstreamSha = upstream && await resolve(git, upstream);
@@ -291,7 +324,9 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 	}
 
 	const baseSha = await resolve(git, base);
-	const rows: GraphRow[] = (await graphLog(git, [...tips], base)).map((logged) => {
+	// the commits of the branches left out go too, and so do the merge bases only they reach
+	const shown = drawn ? log.filter((c) => drawn.has(c.sha)) : log;
+	const rows: GraphRow[] = shown.map((logged) => {
 		const { boundary, ...commit } = logged;
 		if (boundary) {
 			colors.set(commit.sha, 'base');
@@ -326,7 +361,7 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 		below: review.stackedOn ? undefined : review.below,
 		fold: review.fold && { sha: review.fold.to.sha, count: review.fold.count },
 	} : undefined;
-	return { rows, colors, divider, empty: steps ? undefined : [message('commits/empty', `No commits since ${base}`, { icon: 'info' })] };
+	return { rows, colors, divider, notes: notes.length ? notes : undefined, empty: steps ? undefined : [message('commits/empty', `No commits since ${base}`, { icon: 'info' })] };
 }
 
 /** The graph's commits as the steps Next / Previous Commit walk through, in the configured order. */
