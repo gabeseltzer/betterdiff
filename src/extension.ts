@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { ContentProvider, SCHEME } from './content';
+import { ContentProvider, SCHEME, emptyUri, revUri } from './content';
 import { DiffOpener } from './diffOpener';
 import { EditSaver, type SaveTo, type Saved } from './edit';
 import { type PullRequest, openPullRequests } from './git/github';
@@ -14,7 +14,7 @@ import { MovesService } from './moves/service';
 import { type RepoRoot, Repositories, samePath } from './repo';
 import { ReviewController } from './review/controller';
 import { ReviewDecorator, type ReviewedLine, type ReviewedSides } from './review/decorator';
-import { blameLines, deletedLines, patchText } from './review/state';
+import { blameLines, deletedLines, patchText, sinceReviewed } from './review/state';
 import { ReviewStore } from './review/store';
 import { type GitExtension, SelectionFollower } from './scm';
 import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type Direction, type FileNode, type Node, type Settings, childrenOf, stepOf } from './views/nodes';
@@ -105,8 +105,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		]);
 		return { left: deleted ? reviewed(deleted) : [], right: wrote ? reviewed(wrote) : [] };
 	};
-	// A commit that was reviewed and then amended: the commit as it was reviewed beside the commit
-	// as it is, each as its message and patch, so the diff is what the amend changed.
+	// A commit that was reviewed and then amended: what the amend changed, file by file in one
+	// multi-diff editor. The left side is the commit as it was reviewed, carried onto the commit's
+	// parent (so a rebase in between isn't in it), the right side the commit as it is; the message
+	// comes first when it changed too. Where git can't carry it, each commit as its message and patch.
 	const showAmended = async (sha: string) => {
 		const at = await review.current();
 		const commit = at?.state.commits.find((c) => c.sha === sha);
@@ -115,13 +117,40 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			return void vscode.window.showInformationMessage('Nothing is recorded of this commit as it was reviewed.');
 		}
 		const git = repos.git(at.root);
-		const [before, after] = await Promise.all([patchText(git, was), patchText(git, sha)]);
-		if (before === undefined || after === undefined) {
-			return void vscode.window.showInformationMessage(`The commit as it was reviewed (${short(was)}) is no longer in the repository.`);
+		const title = `Since reviewed: ${commit.subject} (${short(was)} ↔ ${commit.short})`;
+		const since = await sinceReviewed(git, was, commit);
+		if (!since) {
+			const [before, after] = await Promise.all([patchText(git, was), patchText(git, sha)]);
+			if (before === undefined || after === undefined) {
+				return void vscode.window.showInformationMessage(`The commit as it was reviewed (${short(was)}) is no longer in the repository.`);
+			}
+			const left = content.blockUri(`${short(was)}.diff`, before);
+			const right = content.blockUri(`${commit.short}.diff`, after);
+			return void await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
 		}
-		const left = content.blockUri(`${short(was)}.diff`, before);
-		const right = content.blockUri(`${commit.short}.diff`, after);
-		await vscode.commands.executeCommand('vscode.diff', left, right, `Since reviewed: ${commit.subject} (${short(was)} ↔ ${commit.short})`, { preview: true });
+		const message = (rev: string) => tryRun(git, ['show', '-s', '--format=%B', rev, '--']).then((m) => m ?? '');
+		const [oldMessage, newMessage] = await Promise.all([message(was), message(sha)]);
+		const resources: [vscode.Uri, vscode.Uri, vscode.Uri][] = [];
+		if (oldMessage !== newMessage) {
+			const right = content.blockUri('COMMIT_EDITMSG', newMessage);
+			resources.push([right, content.blockUri('COMMIT_EDITMSG', oldMessage), right]);
+		}
+		for (const change of since.files) {
+			const before = change.oldPath ?? change.path;
+			resources.push([
+				vscode.Uri.file(path.join(at.root, change.path)),
+				change.status === 'A' ? emptyUri(at.root, before, sha) : revUri(at.root, since.base, before, sha),
+				change.status === 'D' ? emptyUri(at.root, change.path, since.base) : revUri(at.root, sha, change.path, since.base),
+			]);
+		}
+		if (resources.length === 0) {
+			return void vscode.window.showInformationMessage(`${commit.short} ${commit.subject} changes nothing that it didn't when it was reviewed (as ${short(was)}).`);
+		}
+		await vscode.commands.executeCommand('vscode.changes', title, resources);
+		const n = since.conflicts.length;
+		if (n > 0) {
+			void vscode.window.showInformationMessage(`${n === 1 ? '1 file' : `${n} files`} of the commit as it was reviewed conflicted when carried onto its new parent: the left side has conflict markers there.`);
+		}
 	};
 	const opener = new DiffOpener(content, decorator, movesFor, { decorator: reviewDecorator, lines: reviewedLines });
 	opener.editable = config().get('edit.enabled', true);
@@ -254,6 +283,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		graph.refresh();
 		repositories.refresh();
 		describeBranch();
+		// an amend since the last look keeps the files it left as they were reviewed viewed
+		void review.carryAmended().catch(() => { });
 	};
 	reviewChanged = () => {
 		refreshViews();

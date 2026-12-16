@@ -8,7 +8,13 @@ export interface Memento {
 
 export interface ReviewData {
 	/** reviewed commits by patch id, so a rebase keeps them; the subject tells an amended one */
-	reviewed: Record<string, { subject: string; /** the commit as it was reviewed */ sha?: string }>;
+	reviewed: Record<string, {
+		subject: string;
+		/** the commit as it was reviewed */
+		sha?: string;
+		/** the patch id of the amended commit its viewed files were carried to (see `ReviewController.carryAmended`) */
+		carriedTo?: string;
+	}>;
 	/**
 	 * The commit the branch comparison starts from, or MERGE_BASE for the merge base with the base
 	 * branch. Not set: the tip of the branch below in the stack, and the merge base without one.

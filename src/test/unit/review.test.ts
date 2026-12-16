@@ -3,11 +3,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Git, gitRunner } from '../../git/exec';
 import { changedFiles, commitComparison, commitsBetween } from '../../git/model';
-import { blameLines, deletedLines, fingerprints, patchIdOf, patchIdsOf, patchText, pathsOf } from '../../review/state';
+import { blameLines, deletedLines, fingerprints, patchIdOf, patchIdsOf, patchText, pathsOf, sinceReviewed } from '../../review/state';
+import { type CommitNode, childrenOf } from '../../views/nodes';
 import { graphRows } from '../../views/graph';
 import { commitGraph } from '../../views/roots';
 import { lines } from '../repo';
-import { harness } from './reviewRepo';
+import { LIST, harness } from './reviewRepo';
 
 suite('review', function () {
 	this.timeout(60000);
@@ -62,6 +63,65 @@ suite('review', function () {
 		assert.ok(before?.includes('+b') && !before.includes('+and more'));
 		assert.ok(after?.includes('+and more'));
 		assert.equal(await patchText(git, '0123456789012345678901234567890123456789'), undefined);
+	});
+
+	test('what an amend changed is the files it left otherwise than they were reviewed, a rebase in between left out', async () => {
+		const { repo, c, context, review } = setup();
+		await review.setReviewed(c);
+		const git = gitRunner(repo.dir);
+
+		// the parent elsewhere, and c.ts edited: a.ts, which the rebase moved, isn't in it
+		repo.git('checkout', '-q', 'master');
+		repo.commit('elsewhere', { 'a.ts': lines('one', 'two', 'three', 'four', 'five') });
+		repo.git('checkout', '-q', 'feature');
+		repo.git('rebase', '-q', '-X', 'theirs', 'master');
+		repo.write({ 'c.ts': lines('c', 'and more') });
+		repo.git('commit', '-q', '-a', '--amend', '--no-edit');
+		const s = await state(context);
+		const now = s.commits.at(-1)!;
+		assert.equal(s.amendedFrom.get(now.sha), c);
+		const since = await sinceReviewed(git, c, now);
+		assert.ok(since);
+		assert.deepEqual(since.files.map((f) => f.path), ['c.ts']);
+		assert.deepEqual(since.conflicts, []);
+		assert.equal(await sinceReviewed(git, '0123456789012345678901234567890123456789', now), undefined);
+	});
+
+	test('an amended commit keeps viewed the files the amend left as they were reviewed', async () => {
+		const { repo, c, context, review } = setup();
+		await review.setReviewed(c);
+		const commitFiles = async () => {
+			const s = await state(context);
+			const commit = s.commits.at(-1)!;
+			const node: CommitNode = { kind: 'commit', id: commit.sha, git: context().git, root: repo.dir, commit, cmp: commitComparison(commit) };
+			await childrenOf(node, LIST);
+			return { s, commit, viewed: [...await review.viewedIn(node)].sort() };
+		};
+
+		repo.write({ 'c.ts': lines('c', 'and more') });
+		repo.git('commit', '-q', '-a', '--amend', '--no-edit');
+		await review.carryAmended();
+		let { s, commit, viewed } = await commitFiles();
+		assert.deepEqual(viewed, ['a.ts'], 'c.ts is to be looked at again');
+		assert.ok(!s.reviewed.has(commit.sha) && s.amended.has(commit.sha));
+
+		// carried once: a.ts unticked since stays so
+		await review.setReviewed(commit.sha, false);
+		await review.carryAmended();
+		assert.deepEqual((await commitFiles()).viewed, []);
+
+		// viewing c.ts makes it reviewed again
+		await review.setReviewed(commit.sha, true);
+		({ s, commit } = await commitFiles());
+		assert.ok(s.reviewed.has(commit.sha));
+
+		// an amend that only takes c.ts out leaves the rest as reviewed: reviewed still
+		repo.git('rm', '-q', 'c.ts');
+		repo.git('commit', '-q', '--amend', '--no-edit');
+		await review.carryAmended();
+		({ s, commit, viewed } = await commitFiles());
+		assert.deepEqual(viewed, ['a.ts']);
+		assert.ok(s.reviewed.has(commit.sha) && !s.amended.has(commit.sha));
 	});
 
 	test('a file stays viewed until what it shows changes', async () => {

@@ -70,8 +70,11 @@ and tick files off in the branch as a whole, independently.
 
 - **A commit's checkbox** (Commits view) marks it reviewed. It is kept by what the commit changes,
   not by its SHA, so a rebase keeps it. A commit that was reviewed and then amended says
-  `changed since reviewed`: click that to see the commit as it was reviewed beside the commit as
-  it is (while the old commit is still in the repository).
+  `changed since reviewed`: click that to see what the amend changed, file by file in one
+  multi-file diff editor: the commit as it was reviewed (carried onto the commit's parent, so a
+  rebase in between is left out) beside the commit as it is, while the old commit is still in the
+  repository. The files the amend left as they were reviewed stay viewed; only the ones it changed
+  are to be looked at again.
 - **A file's checkbox** marks it viewed, in the Branch and Stack views and under a commit in the
   Commits view. Viewed in the Branch view's comparison with the base is viewed in every commit above the
   review base that changed the file, and unticking it there unticks it in them. The other way, a file

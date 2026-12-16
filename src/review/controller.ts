@@ -3,7 +3,7 @@ import type { Git } from '../git/exec';
 import { type Commit, type FileChange, type Comparison, WORKING_TREE, changedFiles, commitsBetween, currentBranch } from '../git/model';
 import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type FileNode, type Node } from '../views/nodes';
 import { type BranchReview, type RootContext, currentReview, stackRoots } from '../views/roots';
-import { fingerprint, fingerprints, patchId, patchIdsOf, pathsOf } from './state';
+import { fingerprint, fingerprints, patchId, patchIdsOf, pathsOf, sinceReviewed } from './state';
 import { MERGE_BASE, type ReviewData, type ReviewStore } from './store';
 
 type Owner = ComparisonNode | CommitNode;
@@ -55,6 +55,53 @@ export class ReviewController {
 			mark(data);
 			carry(data);
 		});
+	}
+
+	/**
+	 * A commit that was reviewed and then amended keeps its files viewed where the amend left them
+	 * as they were reviewed: only those it changed are to be looked at again. Once that is all of
+	 * them viewed (an amend that changed nothing those files show), it is reviewed again. Each
+	 * amend is carried once, so a file unticked since stays unticked.
+	 */
+	async carryAmended(): Promise<void> {
+		const at = await this.current();
+		if (!at || at.state.amendedFrom.size === 0) {
+			return;
+		}
+		const data = this.store.data(at.root, at.key);
+		const steps: ((data: ReviewData) => void)[] = [];
+		for (const [sha, was] of at.state.amendedFrom) {
+			const commit = at.state.commits.find((c) => c.sha === sha);
+			const id = at.state.patchIds.get(sha);
+			const [oldId, record] = Object.entries(data.reviewed).find(([, r]) => r.sha === was) ?? [];
+			if (!commit || !id || !oldId || !record || record.carriedTo === id) {
+				continue;
+			}
+			const [since, paths] = await Promise.all([sinceReviewed(at.git, was, commit), pathsOf(at.git, [commit]).then((all) => all.get(sha) ?? [])]);
+			const changed = new Set([...(since?.files ?? []).flatMap((f) => [f.path, ...(f.oldPath ? [f.oldPath] : [])]), ...(since?.conflicts ?? [])]);
+			const seen = data.viewed[`commit:${oldId}`] ?? {};
+			// unknown what changed (the commit as it was reviewed is gone): nothing is carried
+			const kept = since ? paths.filter((p) => !changed.has(p) && seen[p] !== undefined) : [];
+			const all = kept.length === paths.length && paths.length > 0;
+			const carry = await this.carrying([sha], kept, true);
+			steps.push((data) => {
+				const theirs = data.viewed[`commit:${id}`] ??= {};
+				for (const p of kept) {
+					theirs[p] = COMMIT_FILE;
+				}
+				if (all) {
+					data.reviewed[id] = { subject: commit.subject, sha };
+					delete data.reviewed[oldId];
+					delete data.viewed[`commit:${oldId}`];
+				} else if (data.reviewed[oldId]) {
+					data.reviewed[oldId].carriedTo = id;
+				}
+				carry(data);
+			});
+		}
+		if (steps.length > 0) {
+			await this.store.update(at.root, at.key, (data) => steps.forEach((step) => step(data)));
+		}
 	}
 
 	/** Starts the branch comparison at `sha`: it and everything below it leave the comparison. */

@@ -1,5 +1,18 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- `changed since reviewed` opens what the amend changed as the files themselves, in one
+  multi-file diff editor, in place of the two commits' patches side by side: the commit as it was
+  reviewed, carried onto the commit's new parent, beside the commit as it is. A rebase in between
+  is left out, and the message comes first when it changed too. (Where git can't carry it, before
+  2.40, it is the patches as before.)
+- An amended commit keeps viewed the files the amend left as they were reviewed, so only the ones
+  it changed are unticked; an amend that changed none of the commit's files leaves it reviewed.
+
 ## 0.1.8
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a

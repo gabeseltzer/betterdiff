@@ -1,8 +1,8 @@
 // A branch's commits as the review sees them: which are reviewed, where the review base is, what
 // can be folded into it. No vscode import.
 import { createHash } from 'node:crypto';
-import type { Git } from '../git/exec';
-import { type Commit, type Comparison, type FileChange, WORKING_TREE, changedNames, commitsBetween, resolve } from '../git/model';
+import { type Git, tryRun } from '../git/exec';
+import { type Commit, type Comparison, type FileChange, WORKING_TREE, changedFiles, changedNames, commitsBetween, replayedTree, resolve } from '../git/model';
 import { MERGE_BASE, type ReviewData } from './store';
 
 /**
@@ -231,6 +231,45 @@ export async function fingerprints(git: Git, cmp: Comparison, changes: readonly 
 /** A file's fingerprint. A commit's files never change. */
 export async function fingerprint(git: Git, cmp: Comparison, change: FileChange, inCommit: boolean): Promise<string> {
 	return inCommit ? 'commit' : (await fingerprints(git, cmp, [change])).get(change.path) ?? '';
+}
+
+/** What a commit changed since it was reviewed as another commit: see `sinceReviewed`. */
+export interface SinceReviewed {
+	/**
+	 * the commit as it was reviewed, carried onto the commit's parent: the commit itself when the
+	 * parent is the same, else the tree a rebase of it there ends at
+	 */
+	base: string;
+	/** the files it conflicted in when carried: they have conflict markers on the base's side */
+	conflicts: string[];
+	/** the files that differ between the base and the commit: what changed since it was reviewed */
+	files: FileChange[];
+}
+
+/**
+ * What `commit` changes that `was` (the commit as it was reviewed) didn't, as files: `was` is
+ * carried onto `commit`'s parent first, so a rebase in between (another parent, lines moved by the
+ * commits below) isn't in it. Undefined when `was` is no longer in the repository, or git can't
+ * carry it (it takes git 2.40).
+ */
+export async function sinceReviewed(git: Git, was: string, commit: Pick<Commit, 'sha' | 'parents'>): Promise<SinceReviewed | undefined> {
+	const parents = await tryRun(git, ['log', '-1', '--format=%P', was, '--']);
+	if (parents === undefined) {
+		return undefined;
+	}
+	const before = parents.trim().split(/\s+/).filter(Boolean)[0];
+	const after = commit.parents[0];
+	let base = was;
+	let conflicts: string[] = [];
+	if (before !== after) {
+		const replay = before && after ? await replayedTree(git, before, after, was) : undefined;
+		if (!replay) {
+			return undefined;
+		}
+		base = replay.tree;
+		conflicts = replay.conflicts;
+	}
+	return { base, conflicts, files: await changedFiles(git, base, commit.sha) };
 }
 
 /**
