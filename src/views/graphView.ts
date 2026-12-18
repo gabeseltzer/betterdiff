@@ -59,7 +59,7 @@ type FromWebview =
 	| { type: 'viewed'; id: string; viewed: boolean }
 	| { type: 'amended'; sha: string }
 	| { type: 'pick'; id?: string }
-	| { type: 'rendered'; rows: number; files: number };
+	| { type: 'rendered'; rows: number; files: number; selected?: string };
 
 type ToWebview =
 	| { type: 'model'; rows: RowModel[]; messages: MessageModel[]; divider?: DividerModel; baseAction: string }
@@ -72,7 +72,9 @@ export class GraphView implements vscode.WebviewViewProvider {
 	/** the commands the messages on screen may run */
 	private commands = new Set<string>();
 	/** what the webview last drew (for the integration tests) */
-	rendered: { rows: number; files: number } | undefined;
+	rendered: { rows: number; files: number; selected?: string } | undefined;
+	/** the view came into sight with its graph drawn: nothing is selected in it yet */
+	onShown: (() => void) | undefined;
 
 	constructor(private readonly extensionUri: vscode.Uri, private readonly host: GraphHost) { }
 
@@ -81,6 +83,11 @@ export class GraphView implements vscode.WebviewViewProvider {
 		const media = vscode.Uri.joinPath(this.extensionUri, 'media');
 		view.webview.options = { enableScripts: true, localResourceRoots: [media] };
 		view.webview.onDidReceiveMessage((m: FromWebview) => void this.receive(m));
+		view.onDidChangeVisibility(() => {
+			if (view.visible) {
+				this.onShown?.();
+			}
+		});
 		view.onDidDispose(() => {
 			if (this.view === view) {
 				this.view = undefined;
@@ -147,7 +154,9 @@ export class GraphView implements vscode.WebviewViewProvider {
 	private async receive(message: FromWebview): Promise<void> {
 		switch (message.type) {
 			case 'ready':
-				return this.postModel();
+				await this.postModel();
+				this.onShown?.();
+				return;
 			case 'files':
 				return this.postFiles(message.id);
 			case 'open': {
@@ -189,7 +198,7 @@ export class GraphView implements vscode.WebviewViewProvider {
 				return;
 			}
 			case 'rendered':
-				this.rendered = { rows: message.rows, files: message.files };
+				this.rendered = { rows: message.rows, files: message.files, selected: message.selected };
 				return;
 		}
 	}

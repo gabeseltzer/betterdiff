@@ -8,6 +8,9 @@
 - Saving an edit into a commit you are partway through reviewing (**Amend the commit**) keeps the
   files you had marked viewed in it viewed: only the files the amend changed are unticked. Before,
   this held only for a commit that was reviewed in full.
+- The row of a file is selected again when its diff comes back to the front: coming back to a
+  diff's tab from another file, or opening the Better Diff side bar with the diff in front,
+  selects the file in the view it was opened from (and opens its commit in the Commits view).
 
 ## 0.1.9
 

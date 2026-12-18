@@ -230,7 +230,7 @@
 			target.scrollIntoView({ block: 'nearest' });
 			reveal = undefined;
 		}
-		vscode.postMessage({ type: 'rendered', rows: rows.length, files: fileCount });
+		vscode.postMessage({ type: 'rendered', rows: rows.length, files: fileCount, selected: nodes.some((n) => n.classList.contains('selected')) ? selected : undefined });
 	}
 
 	const rowOf = (id) => [...list.children].find((n) => n.dataset.id === id);

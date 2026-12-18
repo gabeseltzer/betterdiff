@@ -299,14 +299,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		return key && fresh ? { key, node: fresh } : undefined;
 	};
 
-	const open = async (node: FileNode, announceStep: boolean) => {
-		await opener.show(node);
+	// The row of a file whose diff is in front is the one selected in the view it was opened from:
+	// when it is opened, when its tab is come back to, and when the view comes into sight.
+	const selectRow = async (node: FileNode | undefined) => {
 		const at = await current(node);
-		if (at?.key === 'commits') {
+		if (node && at?.key === 'commits') {
 			graph.select(node);
-		} else if (at && views[at.key].visible) {
+		} else if (at && at.key !== 'commits' && views[at.key].visible) {
 			await Promise.resolve(views[at.key].reveal(at.node, { select: true, focus: false })).catch(() => { });
 		}
+	};
+	const selectActive = () => void selectRow(opener.active()).catch(() => { });
+	graph.onShown = selectActive;
+
+	const open = async (node: FileNode, announceStep: boolean) => {
+		await opener.show(node);
+		await selectRow(node);
 		const step = announceStep ? stepOf(node) : undefined;
 		if (step) {
 			vscode.window.setStatusBarMessage(step.kind === 'commit' ? `$(git-commit) ${step.commit.short} ${step.commit.subject}` : `$(edit) ${step.label}`, 5000);
@@ -462,6 +470,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		vscode.commands.registerCommand('betterdiff.worktree.copyBranchName', onRoot((entry) => entry.branch && vscode.env.clipboard.writeText(entry.branch))),
 		vscode.commands.registerCommand('betterdiff.worktree.copyCommitHash', onRoot((entry) => entry.head && vscode.env.clipboard.writeText(entry.head))),
 		vscode.commands.registerCommand('betterdiff.worktree.copyPath', onRoot((entry) => vscode.env.clipboard.writeText(entry.root))),
+		opener.onDidChangeActive(selectActive),
+		views.branch.onDidChangeVisibility((v) => v.visible && selectActive()),
+		views.stack.onDidChangeVisibility((v) => v.visible && selectActive()),
 		views.branch.onDidChangeCheckboxState(checked),
 		views.stack.onDidChangeCheckboxState(checked),
 		vscode.window.registerWebviewViewProvider('betterdiff.commits', graph),

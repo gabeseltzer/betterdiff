@@ -67,6 +67,15 @@ suite('Better Diff in VS Code', () => {
 		await vscode.commands.executeCommand('betterdiff.nextCommit');
 		await diffNamed('README.md');
 		await until('the next commit open as well', () => api.graph.rendered?.files === 2);
+		// a diff that comes to the front has its row selected, however it got there
+		const [first, second] = await api.views.commits.getChildren();
+		await api.views.commits.getChildren(first);
+		await api.views.commits.getChildren(second);
+		const [one, readme] = [first, second].map((c) => (c as CommitNode).files![0]);
+		assert.deepEqual([one, readme].map((f) => f.change.path.split('/').pop()), ['one.ts', 'README.md']);
+		await until('the row of the diff in front selected', () => api.graph.rendered?.selected === readme.id);
+		await api.opener.show(one);
+		await until('the row of the diff come back to selected', () => api.graph.rendered?.selected === one.id);
 	});
 
 	test('a file opens as a side-by-side diff of two revisions, and Next / Previous File walk the list', async () => {
