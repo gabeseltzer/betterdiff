@@ -8,41 +8,48 @@ side-by-side diff editor.
 
 ## Views
 
-**Branch**
+**Changes**: the branch checked out, as three questions.
 
-- `my-branch ↔ origin/master`: everything the branch changed since its merge base with the base
-  branch. A branch stacked on another starts where that one ends instead (`my-branch ↔
-  branch-below`), so it shows its own changes and not the whole stack's; see the review base
-  under Reviewing to start it anywhere else.
-- `my-branch ↔ origin/my-branch`: what differs from the same branch on the remote, with how many
-  commits there are to push and to pull.
-- `my-branch ↔ origin/my-branch rebased` (or `… with origin/master merged`): only after a rebase
-  onto a newer base branch, or a merge of it into the branch, that isn't pushed yet. The left
-  side is what was pushed, replayed onto the new fork point, so what the base branch brought in
-  drops out and only what the rebase or merge changed is left. Files where the replay conflicted are marked
-  `⚠ conflict`: their left side has the conflict markers, their right side how you resolved them.
-  A click on one opens the merge editor: the base branch and what was pushed side by side, and
-  below them the file on disk, as you resolved it. `betterdiff.conflicts.openIn` makes that the
-  diff; either way the other is in the file's context menu. Needs git 2.40.
+- **Branch changes** (`vs origin/master`): everything the branch changed since its merge base with
+  the base branch. A branch stacked on another starts where that one ends instead (`vs
+  branch-below`), so it shows its own changes and not the whole stack's; see the review start
+  under Reviewing to start it anywhere else. Its row counts the files viewed (`3 of 5 viewed`).
+  What narrows the list is said as its first row, with what undoes it: `Only files of 9f3c2d1 Add
+  backoff · Show all` while a commit is open in the Commits view, `Review starts after … · Reset`
+  when the review start was moved.
+- **Not pushed** (`2 to push · 3 to pull · vs origin/my-branch`): what differs from the same
+  branch on the remote.
+- **Rebase check** (or **Merge check**): only after a rebase onto a newer base branch, or a merge
+  of it into the branch, that isn't pushed yet. The left side is what was pushed, replayed onto
+  the new fork point, so what the base branch brought in drops out and only what the rebase or
+  merge changed is left. Files where the replay conflicted are marked `⚠ conflict`: their left
+  side has the conflict markers, their right side how you resolved them. A click on one opens the
+  merge editor: the base branch and what was pushed side by side, and below them the file on
+  disk, as you resolved it. `betterdiff.conflicts.openIn` makes that the diff; either way the
+  other is in the file's context menu. Needs git 2.40.
 
-**Stack**: the stacked branches the current branch is part of, top first. Each one expands to its
-own changes against the branch below it, and to its commits. The stack comes from open pull
+**Stack**: a map of the stacked branches the current branch is part of, top first, each with its
+pull request, `needs restack` when the branch below it has moved on, and how many of its commits
+are viewed. The branch checked out is a row and no more (`shown in Changes`): its files are the
+Changes view's, its commits the graph's. Any other branch opens to its own changes against the
+branch below it, so it can be read without checking it out. The stack comes from open pull
 requests (`gh pr list`: a pull request's base is the branch below it) and, for branches without
-one, from git history. A branch whose parent has moved on is marked `behind parent`. Right-click a
-branch to check it out.
+one, from git history. Right-click a branch to check it out.
 
 **Commits**: a commit graph in the manner of VS Code's Source Control Graph, showing just the stack
 the current branch is in: every stacked branch's commits, newest first, down to the commit of the
-base branch they fork from, with each branch named at its tip. Click a commit to list the files it
-changed, and a file to open its diff. Right-click a branch name to check it out or open its pull
-request, and a commit to copy its SHA. Nothing is checked out to show a diff; both sides come from
-`git show`.
+base branch they fork from, with each branch named at its tip (by what its name doesn't share
+with the others: `retry-ui` for `feature/retry-ui`; the whole name, the pull request, the author
+and the date are in the tooltip). The view's header says how far the review is (`1 of 3 viewed ·
+1 changed`). Click a commit to list the files it changed, and a file to open its diff.
+Right-click a branch name to check it out or open its pull request, and a commit to copy its
+SHA. Nothing is checked out to show a diff; both sides come from `git show`.
 
 **Repositories**: only when there is more than one to show: the workspace's repositories and the
 worktrees of each (`git worktree list`), whether linked by an absolute path or a relative one
 (`worktree.useRelativePaths`), laid out like the Source Control view's own list: each worktree under its repository, with the
 branch it has checked out, and the one being shown selected. Click one, or use **Select
-Repository or Worktree…** on the Branch view, and all three views show it: its branch, its files
+Repository or Worktree…** on the Changes view, and all three views show it: its branch, its files
 on disk. A worktree's context menu opens it in this window or a new one, and copies its branch
 name, commit hash or path. A worktree doesn't have to be in the workspace. Worktrees are not compared with each
 other.
@@ -65,58 +72,65 @@ and on a file's row, opens the file as it is on disk, at the line the cursor is 
 
 ## Reviewing
 
-For work that is already committed (a branch an agent drafted, say): tick commits off one by one,
-and tick files off in the branch as a whole, independently.
+For work that is already committed (a branch an agent drafted, say): tick files and commits off
+as viewed, one by one, wherever you are reading them.
 
-- **A commit's checkbox** (Commits view) marks it reviewed. It is kept by what the commit changes,
-  not by its SHA, so a rebase keeps it. A commit that was reviewed and then amended says
-  `changed since reviewed`: click that to see what the amend changed, file by file in one
-  multi-file diff editor: the commit as it was reviewed (carried onto the commit's parent, so a
-  rebase in between is left out) beside the commit as it is, while the old commit is still in the
-  repository. The files the amend left as they were reviewed stay viewed; only the ones it changed
-  are to be looked at again.
-- **A file's checkbox** marks it viewed, in the Branch and Stack views and under a commit in the
-  Commits view. Viewed in the Branch view's comparison with the base is viewed in every commit above the
-  review base that changed the file, and unticking it there unticks it in them. The other way, a file
-  viewed in every one of those commits is viewed in that comparison (unless it has uncommitted
+- **A checkbox** marks a file or a commit viewed; it looks the same on both. A commit's (Commits
+  view) is kept by what the commit changes, not by its SHA, so a rebase keeps it. A commit and
+  its files go together: all its files viewed makes it viewed, marking it viewed marks its files,
+  and unmarking either unmarks the other. A commit with only some files viewed has a dash in its
+  box.
+- **In the diff**, the check on the title bar (`Alt+V`) marks the file viewed and opens the next
+  one; in the Commits view the last file of a commit leads to the next commit's first. On a
+  viewed file the button unmarks it. The tab says where you are (`queue.ts · 2 of 3 · Branch
+  changes`), and the status bar how far the review is (`file 2 of 3 · 1 of 3 commits viewed`).
+- **A commit that changed since you viewed it** (it was amended) has a dash in its box and a
+  button, `1 file changed`. The files the amend left as you viewed them stay viewed; only the
+  ones it changed are to be looked at again. The button opens what the amend changed, file by
+  file in one multi-file diff editor: the commit as it was viewed (carried onto the commit's
+  parent, so a rebase in between is left out) beside the commit as it is, while the old commit is
+  still in the repository. In a file's own diff, **Show Only What Changed Since Viewed** on the
+  title bar does the same for that file, where it can be ticked and edited as usual; it stays on
+  from file to file until **Show the Whole Commit**.
+- **Files across views.** Viewed in **Branch changes** is viewed in every commit above the review
+  start that changed the file, and unticking it there unticks it in them. The other way, a file
+  viewed in every one of those commits is viewed in Branch changes (unless it has uncommitted
   changes there), and unticking it in one of them unticks it there. A branch of the Stack view
-  goes the same two ways with that branch's commits, so the three views agree; moving the review
-  base works the Branch view's files out again from the commits now above it. A file
-  stays viewed until what its diff shows changes. A commit and its files go together: all its files viewed makes it reviewed, marking it
-  reviewed marks its files viewed, and unmarking either unmarks the other.
-- **The review base** is the line across the graph where the Branch view's comparison with the
-  base branch starts; at first, the merge base, or for a branch stacked on another, the tip of
-  the branch below (and it follows that branch as it changes). When reviewed commits sit right above it, the line
-  offers **Fold n reviewed**: they leave the comparison. **Set Review Base Here** (on the commit
-  under the pointer, or in its context menu) puts the line anywhere, reviewed or not; the button
-  under the pointer has a context menu of its own that hides it, leaving the commit's;
-  **Reset Review Base to Merge Base** puts it at the merge base with the base branch: on a
-  stacked branch, that brings in the whole stack below. Wherever you put it is kept per branch,
-  so it is there again when you come back to the branch. **Reset Review Base to the Branch
-  Below** (the line's and the Branch view comparison's context menu, on a stacked branch) has it
-  follow the branch below again. Marking a commit reviewed never moves it.
-- **Reviewed lines are dimmed.** In a comparison's diff, the lines on the right that reviewed
-  commits wrote recede, and so do the lines on the left that they deleted, wherever in the branch
-  those commits are (`git blame`, forward and in reverse, says who did what).
-- **The Branch view follows the open commit.** While a commit is open in the Commits view, the
-  comparison with the base lists only the files that commit changed, or dims the others.
-- The remote branch is named on the commit it is at: what is above it isn't pushed.
+  goes the same two ways with that branch's commits, so the three views agree. A file stays
+  viewed until what its diff shows changes.
+- **Review starts here** is the line across the graph where Branch changes starts; at first, the
+  merge base, or for a branch stacked on another, the tip of the branch below (and it follows
+  that branch as it changes). The commits below it are out of the review: dimmed, with no
+  checkbox. The arrows on the line move it a commit up or down; **Past n viewed**, when viewed
+  commits sit right above it, moves it up past them; **Start Review After This Commit** in a
+  commit's context menu puts it anywhere, viewed or not. **Reset Review Start to Merge Base**
+  puts it at the merge base with the base branch: on a stacked branch, that brings in the whole
+  stack below. **Reset Review Start to the Branch Below** (on a stacked branch) has it follow the
+  branch below again. Wherever you put it is kept per branch. Marking a commit viewed never
+  moves it.
+- **Viewed lines are dimmed.** In a comparison's diff, the lines on the right that viewed commits
+  wrote recede, and so do the lines on the left that they deleted, wherever in the branch those
+  commits are (`git blame`, forward and in reverse, says who did what).
+- **Branch changes follows the open commit.** While a commit is open in the Commits view, it
+  lists only the files that commit changed, or dims the others, and says so in its first row.
+- The remote branch is a cloud on the commit it is at: what is above it isn't pushed.
 
 | Command | Key | |
 |---|---|---|
-| Previous / Next Commit That Changed This File | `Alt+H` / `Alt+L` | The same file, one commit on. Forward from the newest returns to the branch comparison. Commits folded into the review base are passed over. |
-| Toggle Commit Reviewed | `Alt+R` | The commit of the diff in front. |
-| Mark Reviewed and Set Review Base Here | `Alt+Shift+R` | |
+| Mark File Viewed and Open Next | `Alt+V` | The file of the diff in front. |
+| Previous / Next Commit That Changed This File | `Alt+H` / `Alt+L` | The same file, one commit on. Forward from the newest returns to Branch changes. Commits below the review start are passed over. |
+| Toggle Commit Viewed | `Alt+R` | The commit of the diff in front. |
+| Mark Viewed and Start Review After This Commit | `Alt+Shift+R` | |
 
 A commit's SHA is in its tooltip; **Copy Commit SHA** in its context menu copies it.
 
-What is reviewed is kept in the workspace's state, per repository and branch: it is yours, on this
+What is viewed is kept in the workspace's state, per repository and branch: it is yours, on this
 machine. A repository's worktrees share it, so a branch's review follows the branch to whichever
 worktree has it checked out.
 
 ## Editing a commit's file
 
-The right side of a diff of commits (the Commits and Stack views, the Branch view with uncommitted
+The right side of a diff of commits (the Commits and Stack views, the Changes view with uncommitted
 changes off) is the file as it is at a commit, and it can be edited. Saving it asks where the edit
 goes:
 
@@ -241,9 +255,8 @@ Colors: `betterdiff.movedBackground`, `betterdiff.movedAlternateBackground`,
 | `betterdiff.commits.order` | `oldestFirst` | The order Next / Previous Commit walk in. The graph is always newest first. |
 | `betterdiff.conflicts.openIn` | `mergeEditor` | `mergeEditor` or `diff`: what a click opens on a `⚠ conflict` file of a rebased branch. |
 | `betterdiff.stack.useGitHubCli` | `true` | Build the stack from open pull requests. |
-| `betterdiff.review.baseAction` | `label` | `label`, `icon` or `menu`: how a commit offers Set Review Base Here when the pointer is on it. |
-| `betterdiff.review.scopeFiles` | `filter` | `filter`, `dim` or `off`: what the Branch view does with the files the open commit didn't change. |
-| `betterdiff.review.dimReviewed` | `true` | Dim the lines reviewed commits wrote. |
+| `betterdiff.review.scopeFiles` | `filter` | `filter`, `dim` or `off`: what Branch changes does with the files the open commit didn't change. |
+| `betterdiff.review.dimViewed` | `true` | Dim the lines viewed commits wrote. |
 | `betterdiff.edit.enabled` | `true` | The right side of a diff of commits can be edited. |
 | `betterdiff.edit.saveTo` | `ask` | `ask`, `workingTree`, `fixupTip`, `fixup` or `amend`: where a save of an edited file of a commit goes. |
 | `betterdiff.rebase.start` | `beforeCommit` | `beforeCommit` or `atCommit`: where the interactive rebase of a commit's context menu starts. |

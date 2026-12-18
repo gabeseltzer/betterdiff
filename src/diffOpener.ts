@@ -21,6 +21,21 @@ export interface Sides {
 	title: string;
 	/** the side that is the file on disk in place of the file at a commit, which it is the same as */
 	onDisk?: Side;
+	/** not the comparison's own two sides (a commit since it was viewed): nothing known of the comparison is drawn on it */
+	plain?: boolean;
+}
+
+/** A commit's subject, short enough for a tab. */
+const clip = (text: string) => (text.length > 40 ? text.slice(0, 39) + '…' : text);
+
+/** What a file's diff is a part of, as its tab says it: the comparison's name, or the commit. */
+export const ownerTitle = (owner: ComparisonNode | CommitNode) => (owner.kind === 'commit' ? `${owner.commit.short} ${clip(owner.commit.subject)}` : owner.label);
+
+/** Where `node` is in its list (from 1), and how long the list is; undefined before the list is loaded. */
+export function positionOf(node: FileNode): { at: number; of: number } | undefined {
+	const files = node.owner.files ?? [];
+	const at = files.findIndex((f) => f.change.path === node.change.path);
+	return at === -1 ? undefined : { at: at + 1, of: files.length };
 }
 
 const pairKey = (left: vscode.Uri | string, right: vscode.Uri | string) => `${left.toString()}\n${right.toString()}`;
@@ -83,7 +98,9 @@ export class DiffOpener implements vscode.Disposable {
 			left = added ? emptyUri(root, basePath, cmp.head) : revUri(root, cmp.base, basePath, cmp.head);
 			right = change.status === 'D' ? emptyUri(root, change.path, cmp.base) : onDisk ? vscode.Uri.file(file) : (this.editable ? editableUri : revUri)(root, cmp.head, change.path, cmp.base);
 		}
-		return { left, right, title: `${path.basename(change.path)} (${cmp.baseLabel} ↔ ${cmp.headLabel})` };
+		// the file, where it is in its list, and the list: what is compared is in the list's own row
+		const position = positionOf(node);
+		return { left, right, title: [path.basename(change.path), position && `${position.at} of ${position.of}`, ownerTitle(owner)].filter(Boolean).join(' · ') };
 	}
 
 	/**
@@ -116,6 +133,22 @@ export class DiffOpener implements vscode.Disposable {
 		await this.open(node, await this.withFileOnDisk(node), options);
 	}
 
+	/**
+	 * A file of a commit that changed since it was viewed, against the commit as it was viewed
+	 * (`base`: that commit carried onto this one's parent; without the file there, `inBase` is
+	 * false) in place of the commit's parent: only what changed since is a change. It is the same
+	 * file of the same list, so Next / Previous and its checkbox work as in its own diff.
+	 */
+	async showSince(node: FileNode, base: string, inBase: boolean, options: ShowOptions = {}): Promise<void> {
+		const { change, owner } = node;
+		const sides = this.revisions(node);
+		const before = change.oldPath ?? change.path;
+		const left = inBase ? revUri(owner.root, base, before, owner.cmp.head) : emptyUri(owner.root, before, owner.cmp.head);
+		const position = positionOf(node);
+		const title = [path.basename(change.path), position && `${position.at} of ${position.of}`, 'since viewed', ownerTitle(owner)].filter(Boolean).join(' · ');
+		await this.open(node, { ...sides, left, title, plain: true }, options);
+	}
+
 	private async open(node: FileNode, sides: Sides, options: ShowOptions & { viewColumn?: vscode.ViewColumn; preview?: boolean }): Promise<void> {
 		const { left, right, title } = sides;
 		this.opened.set(node, sides);
@@ -138,6 +171,9 @@ export class DiffOpener implements vscode.Disposable {
 			}
 		}
 		this.tabsChanged();
+		if (sides.plain) {
+			return;
+		}
 		this.dimReviewed(node);
 		// the diff is up; moved code is marked when it's known
 		const { change, owner } = node;
@@ -211,7 +247,10 @@ export class DiffOpener implements vscode.Disposable {
 	}
 
 	private dimReviewed(node: FileNode): void {
-		const { left, right } = this.sides(node);
+		const { left, right, plain } = this.sides(node);
+		if (plain) {
+			return;
+		}
 		void this.review?.lines(node).then((sides) => {
 			if (this.shown.get(pairKey(left, right)) === node) {
 				this.review?.decorator.register(left, right, sides);

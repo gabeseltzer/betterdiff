@@ -38,7 +38,7 @@ suite('a rebased branch', function () {
 		repo.git('checkout', '-q', 'feat');
 		repo.commit('feat, more', { 'feat.ts': lines('feat', 'more') });
 		try {
-			assert.deepEqual((await roots()).map(label), ['feat ↔ origin/master', 'feat ↔ origin/feat']);
+			assert.deepEqual((await roots()).map(label), ['Branch changes', 'Not pushed']);
 		} finally {
 			repo.git('reset', '-q', '--hard', 'origin/feat');
 		}
@@ -54,12 +54,12 @@ suite('a rebased branch', function () {
 		repo.commit('feat', { 'f.ts': lines('one', 'two, by both', 'three'), 'feat.ts': lines('feat') });
 
 		const [, upstream, rebased] = await roots() as ComparisonNode[];
-		assert.equal(label(upstream), 'feat ↔ origin/feat');
-		assert.equal(upstream.description, '↑2 ↓1');
+		assert.equal(label(upstream), 'Not pushed');
+		assert.equal(upstream.description, '2 to push · 1 to pull · vs origin/feat');
 		assert.deepEqual((await childrenOf(upstream, LIST)).map(label), ['f.ts', 'm.ts'], "master's m.ts is in the way");
 
-		assert.equal(label(rebased), 'feat ↔ origin/feat rebased');
-		assert.equal(rebased.description, "without origin/master's changes · 1 conflicted");
+		assert.equal(label(rebased), 'Rebase check');
+		assert.equal(rebased.description, 'what the rebase changed · 1 conflict');
 		const files = await childrenOf(rebased, LIST);
 		assert.deepEqual(files.map(label), ['f.ts']);
 		const [f] = rebased.files!;
@@ -78,10 +78,10 @@ suite('a rebased branch', function () {
 		repo.commit('merge master', { 'f.ts': lines('one', 'two, by both', 'three') });
 
 		const [, upstream, merged] = await roots() as ComparisonNode[];
-		assert.equal(upstream.description, '↑2 ↓0');
+		assert.equal(upstream.description, '2 to push · 0 to pull · vs origin/merged');
 		assert.deepEqual((await childrenOf(upstream, LIST)).map(label), ['f.ts', 'm.ts']);
-		assert.equal(label(merged), 'merged ↔ origin/merged with origin/master merged');
-		assert.equal(merged.description, "without origin/master's changes · 1 conflicted");
+		assert.equal(label(merged), 'Merge check');
+		assert.equal(merged.description, 'what the merge changed · 1 conflict');
 		assert.deepEqual((await childrenOf(merged, LIST)).map(label), ['f.ts']);
 		assert.equal(merged.files![0].change.conflict, true);
 		assert.match(await fileAt(gitRunner(repo.dir), merged.cmp.base, 'f.ts'), /<<<<<<< [^\n]*\ntwo, by master\n=======\ntwo, by merged\n>>>>>>> origin\/merged\n/);
@@ -94,7 +94,7 @@ suite('a rebased branch', function () {
 		repo.git('checkout', '-q', '-B', 'clean', 'master');
 		repo.commit('clean', { 'g.ts': lines('g', 'by clean') });
 		const [, , rebased] = await roots() as ComparisonNode[];
-		assert.equal(rebased.description, "without origin/master's changes");
+		assert.equal(rebased.description, 'what the rebase changed');
 		assert.deepEqual((await childrenOf(rebased, LIST)).map(label), ['Same as origin/clean, apart from the rebase']);
 
 		// and with the working tree as the right side, an edit since is all there is

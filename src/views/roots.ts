@@ -1,9 +1,9 @@
 // The top-level nodes of the three views. No vscode import.
 import type { Git } from '../git/exec';
 import type { PullRequest } from '../git/github';
-import { WORKING_TREE, aheadBehind, baseBranch, branchRef, commitComparison, currentBranch, graphLog, localStackParents, mergeBase, replayedTree, resolve, short, upstreamOf } from '../git/model';
+import { WORKING_TREE, aheadBehind, baseBranch, branchRef, commitComparison, commitsBetween, currentBranch, graphLog, localStackParents, mergeBase, replayedTree, resolve, short, upstreamOf } from '../git/model';
 import { LANE_COLORS, type LaneColor } from '../lanes';
-import { type ReviewState, type StackedBase, reviewState } from '../review/state';
+import { type ReviewState, type StackedBase, pathsOf, reviewState, viewedCount } from '../review/state';
 import type { ReviewData } from '../review/store';
 import { type StackLayer, buildStack, mergeLinks } from '../stack';
 import { type CommitNode, type ComparisonNode, type MessageNode, type Node, type Settings, message, uncommittedNode } from './nodes';
@@ -94,7 +94,7 @@ export async function branchRoots(ctx: RootContext): Promise<Node[]> {
 		return NO_COMMITS('branch');
 	}
 	const nodes: Node[] = [];
-	const uncommitted = head.head === WORKING_TREE ? ' + uncommitted' : '';
+	const uncommitted = head.head === WORKING_TREE ? ' · with uncommitted' : '';
 
 	const base = await baseBranch(git, ctx.baseBranch);
 	const fork = base && await mergeBase(git, base, head.sha);
@@ -106,26 +106,30 @@ export async function branchRoots(ctx: RootContext): Promise<Node[]> {
 		const review = (await reviewOf(ctx, head, base, fork))?.state;
 		const from = review?.base;
 		const below = review?.stackedOn;
+		// Each comparison is named for what it is looked at for; what it compares comes after.
+		const common = { kind: 'comparison' as const, id: 'branch/base', git, root, icon: 'git-merge', expanded: true, scope: true, label: 'Branch changes', progress: true };
 		nodes.push(from && below ? {
-			kind: 'comparison', id: 'branch/base', git, root, icon: 'git-merge', expanded: true, scope: true,
-			label: `${head.name} ↔ ${below}`,
-			description: `merge base ${short(from.sha)}${uncommitted}`,
-			tooltip: `Everything ${head.name} changed since it forked from ${below}, the branch below it in the stack (at ${short(from.sha)}).\nThe ${review.folded.size === 1 ? 'commit' : `${review.folded.size} commits`} of the stack below, since ${base}, are left out: Reset Review Base to Merge Base brings them in.`,
-			contextValue: 'betterdiff.comparison.reviewBase',
+			...common,
+			description: `vs ${below}${uncommitted}`,
+			tooltip: `Everything ${head.name} changed since it forked from ${below}, the branch below it in the stack (at ${short(from.sha)}).\nThe ${review.folded.size === 1 ? 'commit' : `${review.folded.size} commits`} of the stack below, since ${base}, are left out: Reset Review Start to Merge Base brings them in.`,
+			contextValue: 'betterdiff.comparison.reviewStart',
 			cmp: { base: from.sha, head: head.head, baseLabel: `${below} @ ${short(from.sha)}`, headLabel: head.headLabel },
 		} : from ? {
-			kind: 'comparison', id: 'branch/base', git, root, icon: 'git-merge', expanded: true, scope: true,
-			label: `${head.name} ↔ review base`,
-			description: `${short(from.sha)} · ${review.folded.size} of ${review.commits.length} commits folded${uncommitted}`,
-			tooltip: `What ${head.name} changed since the review base (${short(from.sha)} ${from.subject}).\nThe ${review.folded.size === 1 ? 'commit' : `${review.folded.size} commits`} up to it since ${base} are left out.`,
-			contextValue: review.below ? 'betterdiff.comparison.reviewBase.stacked' : 'betterdiff.comparison.reviewBase',
-			cmp: { base: from.sha, head: head.head, baseLabel: `review base ${short(from.sha)}`, headLabel: head.headLabel },
+			...common,
+			description: `since ${short(from.sha)}${uncommitted}`,
+			tooltip: `What ${head.name} changed since the review start (${short(from.sha)} ${from.subject}).\nThe ${review.folded.size === 1 ? 'commit' : `${review.folded.size} commits`} up to it since ${base} are left out.`,
+			contextValue: review.below ? 'betterdiff.comparison.reviewStart.stacked' : 'betterdiff.comparison.reviewStart',
+			// said as the first row under it, where it can be undone
+			notes: [message('branch/base/start', `Review starts after ${short(from.sha)} ${from.subject}`, {
+				description: 'Reset', icon: 'milestone',
+				command: review.below ? { command: 'betterdiff.review.startAtBranchBelow', title: 'Reset Review Start to the Branch Below' } : { command: 'betterdiff.review.resetStart', title: 'Reset Review Start to Merge Base' },
+			})],
+			cmp: { base: from.sha, head: head.head, baseLabel: `review start ${short(from.sha)}`, headLabel: head.headLabel },
 		} : {
-			kind: 'comparison', id: 'branch/base', git, root, icon: 'git-merge', expanded: true, scope: true,
-			label: `${head.name} ↔ ${base}`,
-			description: `merge base ${short(fork)}${uncommitted}`,
+			...common,
+			description: `vs ${base}${uncommitted}`,
 			tooltip: `Everything ${head.name} changed since it forked from ${base} (at ${short(fork)})`,
-			// what the context menu offers: back to the branch below, when the base was moved off it
+			// what the context menu offers: back to the branch below, when the start was moved off it
 			contextValue: review?.below ? 'betterdiff.comparison.stacked' : undefined,
 			cmp: { base: fork, head: head.head, baseLabel: `${base} @ ${short(fork)}`, headLabel: head.headLabel },
 		});
@@ -139,8 +143,8 @@ export async function branchRoots(ctx: RootContext): Promise<Node[]> {
 		const { ahead, behind } = await aheadBehind(git, upstreamSha, head.sha);
 		nodes.push({
 			kind: 'comparison', id: 'branch/upstream', git, root, icon: 'cloud', scope: true,
-			label: `${head.name} ↔ ${upstream}`,
-			description: `↑${ahead} ↓${behind}${uncommitted}`,
+			label: 'Not pushed',
+			description: `${ahead} to push · ${behind} to pull · vs ${upstream}${uncommitted}`,
 			tooltip: `What differs between ${upstream} (left) and ${head.name} (right): ${ahead} to push, ${behind} to pull`,
 			cmp: { base: upstreamSha, head: head.head, baseLabel: upstream, headLabel: head.headLabel },
 		});
@@ -158,8 +162,8 @@ export async function branchRoots(ctx: RootContext): Promise<Node[]> {
 			const rebased = merged ? `${upstream} with ${base} merged` : `${upstream} rebased`;
 			nodes.push({
 				kind: 'comparison', id: 'branch/rebased', git, root, icon: 'git-compare', scope: true,
-				label: `${head.name} ↔ ${rebased}`,
-				description: [`without ${base}'s changes`, n > 0 && `${n} conflicted`].filter(Boolean).join(' · ') + uncommitted,
+				label: merged ? 'Merge check' : 'Rebase check',
+				description: [`what the ${merged ? 'merge' : 'rebase'} changed`, n > 0 && `${n === 1 ? '1 conflict' : `${n} conflicts`}`].filter(Boolean).join(' · ') + uncommitted,
 				tooltip: [
 					merged ? `${base} was merged into ${head.name} since it was pushed.` : `${head.name} was rebased onto a newer ${base} since it was pushed.`,
 					merged
@@ -201,17 +205,22 @@ export interface GraphBadge {
 	remote?: boolean;
 }
 
-/** The line across the graph where the branch comparison starts. */
+/** The line across the graph where the review starts: the branch comparison is of what is above it. */
 export interface ReviewDivider {
 	/** the row it sits above; at the bottom without one */
 	before?: string;
 	label: string;
+	/** where that is: the branch below, the merge base, a commit */
+	detail: string;
 	/** moved off the merge base */
 	set: boolean;
-	/** the branch below in the stack, when the base isn't following it: it can be put back there */
+	/** the branch below in the stack, when the start isn't following it: it can be put back there */
 	below?: string;
-	/** the reviewed commits right above it, which it can take in */
+	/** the viewed commits right above it, which it can pass */
 	fold?: { sha: string; count: number };
+	/** it can move up a commit (there is one above it), and down one */
+	up: boolean;
+	down: boolean;
 }
 
 export interface GraphRow {
@@ -227,8 +236,18 @@ export interface GraphRow {
 	badges: GraphBadge[];
 	/** said in place of the author */
 	note?: string;
-	/** a commit of the checked-out branch: it can be marked reviewed */
-	review?: { reviewed: boolean; folded: boolean; amended: boolean };
+	/** a commit of the checked-out branch: it can be marked viewed */
+	review?: {
+		reviewed: boolean;
+		/** below the review start */
+		folded: boolean;
+		/** viewed as another commit, and changed since */
+		amended: boolean;
+		/** some of its files are viewed, not all */
+		partial: boolean;
+		/** its files that are not viewed */
+		left: number;
+	};
 }
 
 export interface CommitGraph {
@@ -241,6 +260,8 @@ export interface CommitGraph {
 	/** said above the graph: the stack's branches it leaves out */
 	notes?: MessageNode[];
 	divider?: ReviewDivider;
+	/** how far the review is: of the commits above the review start, those viewed, and those changed since */
+	progress?: { viewed: number; total: number; changed: number };
 }
 
 /**
@@ -324,6 +345,14 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 	}
 
 	const baseSha = await resolve(git, base);
+	// a commit's files that are viewed: some of them is a commit half looked at
+	const data = review && ctx.review?.(head.branch ?? 'HEAD');
+	const changedPaths = review ? await pathsOf(git, review.commits) : undefined;
+	const filesLeft = (sha: string) => {
+		const paths = changedPaths?.get(sha) ?? [];
+		const seen = data?.viewed[`commit:${review?.patchIds.get(sha)}`] ?? {};
+		return { all: paths.length, left: paths.filter((p) => seen[p] === undefined).length };
+	};
 	// the commits of the branches left out go too, and so do the merge bases only they reach
 	const shown = drawn ? log.filter((c) => drawn.has(c.sha)) : log;
 	const rows: GraphRow[] = shown.map((logged) => {
@@ -339,9 +368,11 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 			sha: commit.sha, parents: boundary ? [] : commit.parents, boundary, head: commit.sha === head.sha,
 			badges: badges.get(commit.sha) ?? [],
 			note: boundary && commit.sha !== baseSha ? `merge base with ${base}` : undefined,
-			review: review && !boundary && review.patchIds.has(commit.sha)
-				? { reviewed: review.reviewed.has(commit.sha), folded: review.folded.has(commit.sha), amended: review.amended.has(commit.sha) }
-				: undefined,
+			review: review && !boundary && review.patchIds.has(commit.sha) ? (() => {
+				const reviewed = review.reviewed.has(commit.sha);
+				const { all, left } = filesLeft(commit.sha);
+				return { reviewed, folded: review.folded.has(commit.sha), amended: review.amended.has(commit.sha), partial: !reviewed && left < all, left: reviewed ? 0 : left };
+			})() : undefined,
 		};
 	});
 
@@ -353,15 +384,22 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 		rows.splice(at, 0, { node: uncommitted, sha: WORKING_TREE, parents: [head.sha], boundary: false, head: false, badges: [] });
 	}
 	const steps = rows.some((r) => !r.boundary);
+	const at = review?.base ? review.commits.findIndex((c) => c.sha === review.base?.sha) : -1;
 	const divider: ReviewDivider | undefined = review && review.commits.length > 0 ? {
 		before: review.base?.sha ?? rows.find((r) => r.boundary)?.sha,
-		label: review.stackedOn ? `Review base: ${review.stackedOn}, the branch below`
-			: review.base ? `Review base ${short(review.base.sha)} · ${review.folded.size} folded` : `Review base: merge base with ${base}`,
+		label: 'Review starts here',
+		detail: review.stackedOn ? `above ${review.stackedOn}, the branch below` : review.base ? `above ${short(review.base.sha)}` : `at the merge base with ${base}`,
 		set: review.base !== undefined,
 		below: review.stackedOn ? undefined : review.below,
 		fold: review.fold && { sha: review.fold.to.sha, count: review.fold.count },
+		up: at + 1 < review.commits.length,
+		down: at >= 0,
 	} : undefined;
-	return { rows, colors, divider, notes: notes.length ? notes : undefined, empty: steps ? undefined : [message('commits/empty', `No commits since ${base}`, { icon: 'info' })] };
+	const above = review?.commits.filter((c) => !review.folded.has(c.sha)) ?? [];
+	const progress = review && above.length ? {
+		viewed: above.filter((c) => review.reviewed.has(c.sha)).length, total: above.length, changed: above.filter((c) => review.amended.has(c.sha)).length,
+	} : undefined;
+	return { rows, colors, divider, progress, notes: notes.length ? notes : undefined, empty: steps ? undefined : [message('commits/empty', `No commits since ${base}`, { icon: 'info' })] };
 }
 
 /** The graph's commits as the steps Next / Previous Commit walk through, in the configured order. */
@@ -374,7 +412,10 @@ export async function commitRoots(ctx: RootContext): Promise<Node[]> {
 	return ctx.settings.commitsOrder === 'newestFirst' ? steps : steps.reverse();
 }
 
-/** Stack view: every branch of the stack against the branch below it, the top of the stack first. */
+/**
+ * Stack view: every branch of the stack, the top first, with how far its review is. A branch that
+ * isn't checked out opens to its changes against the branch below it.
+ */
 export async function stackRoots(ctx: RootContext): Promise<Node[]> {
 	const { git, root } = ctx;
 	const head = await headOf(ctx);
@@ -394,6 +435,7 @@ export async function stackRoots(ctx: RootContext): Promise<Node[]> {
 	}
 
 	const { layers, prs } = await stackOf(ctx, head.branch, trunkRef, trunk);
+	const data = ctx.review?.(head.branch);
 
 	const nodes: Node[] = [];
 	for (const layer of [...layers].reverse()) {
@@ -411,10 +453,14 @@ export async function stackRoots(ctx: RootContext): Promise<Node[]> {
 		// The parent moved on (it was rebased or got new commits): the diff is still this
 		// branch's own changes, but the branch needs restacking. Being behind the trunk is normal.
 		const behindParent = layer.parent !== trunk && fork !== parentSha;
-		const description = [`← ${layer.parent}`, layer.pr && `#${layer.pr.number}`, layer.pr?.draft && 'draft', behindParent && 'behind parent'].filter(Boolean).join(' · ');
+		// how far through the branch the review is, by its commits
+		const commits = data ? await commitsBetween(git, fork, sha) : [];
+		const viewed = data && commits.length ? `${await viewedCount(git, data, commits)} of ${commits.length} viewed` : undefined;
+		const description = [layer.pr && `#${layer.pr.number}`, layer.pr?.draft && 'draft', behindParent && 'needs restack', layer.current && 'shown in Changes', viewed].filter(Boolean).join(' · ') || undefined;
 		const onDisk = layer.current && head.head === WORKING_TREE;
 		const node: ComparisonNode = {
-			kind: 'comparison', id, git, root, scope: true, expanded: layer.current,
+			// the branch checked out is the Changes view's list: here it is only its place in the stack
+			kind: 'comparison', id, git, root, scope: true, leaf: layer.current,
 			icon: layer.current ? 'target' : 'git-branch',
 			label: layer.branch,
 			description,
@@ -423,6 +469,7 @@ export async function stackRoots(ctx: RootContext): Promise<Node[]> {
 				layer.pr && `#${layer.pr.number} ${layer.pr.title}`,
 				layer.source === 'git' ? 'Stacked according to git history' : 'Stacked according to its pull request',
 				behindParent && `${layer.parent} has commits ${layer.branch} doesn't: restack it`,
+				layer.current && 'Checked out: its files are in the Changes view, its commits in the Commits view',
 			].filter(Boolean).join('\n'),
 			// what the context menu offers: no checkout of the branch we're on
 			contextValue: ['betterdiff.layer', layer.current && 'current', layer.pr?.url && 'pr'].filter(Boolean).join('.'),

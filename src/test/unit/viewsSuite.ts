@@ -51,7 +51,8 @@ export function viewsSuite(part: number): void {
 
 		test(1)('Branch: against the merge base, and against the upstream', async () => {
 			const roots = await branchRoots(context(TREE));
-			assert.deepEqual(roots.map(label), ['feature-3 ↔ origin/master', 'feature-3 is not on the remote']);
+			assert.deepEqual(roots.map(label), ['Branch changes', 'feature-3 is not on the remote']);
+			assert.equal((roots[0] as ComparisonNode).description, 'vs origin/master');
 			const [base] = roots as [ComparisonNode];
 			const children = await childrenOf(base, TREE);
 			assert.deepEqual(children.map(label), ['src', 'README.md']);
@@ -61,8 +62,8 @@ export function viewsSuite(part: number): void {
 			repo.git('checkout', '-q', 'feature-1');
 			try {
 				const [, upstream] = await branchRoots(context(TREE)) as ComparisonNode[];
-				assert.equal(label(upstream), 'feature-1 ↔ origin/feature-1');
-				assert.equal(upstream.description, '↑1 ↓0');
+				assert.equal(label(upstream), 'Not pushed');
+				assert.equal(upstream.description, '1 to push · 0 to pull · vs origin/feature-1');
 				assert.deepEqual((await childrenOf(upstream, { ...TREE, layout: 'list' })).map(label), ['src/one.ts']);
 			} finally {
 				repo.git('checkout', '-q', 'feature-3');
@@ -106,7 +107,7 @@ export function viewsSuite(part: number): void {
 			const whole = await commitGraph(context(TREE));
 			assert.equal(whole.notes, undefined);
 			const rows = graphRows(whole);
-			assert.deepEqual(rows.map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c [feature-1]', 'one b', 'one a', 'base [origin/master]']);
+			assert.deepEqual(rows.map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c [feature-1]', 'one b', 'one a', 'base [master]']);
 			assert.deepEqual(rows.map((r) => r.kind), ['commit', 'commit', 'commit', 'commit', 'commit', 'boundary']);
 			// one lane, a color per branch of the stack
 			assert.deepEqual(rows.map((r) => [r.lanes.circle, r.lanes.columns, r.lanes.color]), [[0, 1, 'ref'], [0, 1, 0], [0, 1, 1], [0, 1, 1], [0, 1, 1], [0, 1, 'base']]);
@@ -121,7 +122,7 @@ export function viewsSuite(part: number): void {
 			try {
 				const ctx = context({ ...TREE, includeWorkingTree: true });
 				const forked = graphRows(await commitGraph(ctx));
-				assert.deepEqual(forked.map(line).sort(), ['Uncommitted changes', 'base [origin/master]', 'one a', 'one b [origin/feature-1]', 'one c [feature-1*]', 'side a [side]', 'three a [feature-3]', 'two a [feature-2]']);
+				assert.deepEqual(forked.map(line).sort(), ['Uncommitted changes', 'base [master]', 'one a', 'one b [origin/feature-1]', 'one c [feature-1*]', 'side a [side]', 'three a [feature-3]', 'two a [feature-2]']);
 				// every branch on top is drawn, in two lanes that meet at the branch they are stacked on
 				assert.equal(Math.max(...forked.map((r) => r.lanes.columns)), 3);
 				const at = forked.findIndex((r) => r.head);
@@ -150,7 +151,7 @@ export function viewsSuite(part: number): void {
 			repo.git('checkout', '-q', 'feature-3');
 			try {
 				const graph = await commitGraph(context(TREE, [pr(4, 'feature-4', 'feature-3')]));
-				assert.deepEqual(graphRows(graph).map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c [feature-1]', 'one b', 'one a', 'base [origin/master]']);
+				assert.deepEqual(graphRows(graph).map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c [feature-1]', 'one b', 'one a', 'base [master]']);
 				assert.deepEqual(graph.notes?.map((n) => `${n.label}: ${n.description}`), ["feature-4 needs restacking: it doesn't contain feature-3: left out"]);
 
 				// below HEAD: feature-1 got a commit feature-3 doesn't have
@@ -159,7 +160,7 @@ export function viewsSuite(part: number): void {
 				repo.git('checkout', '-q', 'feature-3');
 				const prs = [pr(1, 'feature-1', 'master'), pr(2, 'feature-2', 'feature-1'), pr(3, 'feature-3', 'feature-2')];
 				const below = await commitGraph(context(TREE, prs));
-				assert.deepEqual(graphRows(below).map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c', 'one b', 'one a', 'base [origin/master]']);
+				assert.deepEqual(graphRows(below).map(line), ['three a [feature-3*]', 'two a [feature-2]', 'one c', 'one b', 'one a', 'base [master]']);
 				assert.deepEqual(below.notes?.map((n) => n.label), ['feature-1 needs restacking']);
 			} finally {
 				repo.git('checkout', '-q', 'feature-3');
@@ -170,19 +171,18 @@ export function viewsSuite(part: number): void {
 
 		test(2)('Stack: each branch against the one below, top first, from history', async () => {
 			const roots = await stackRoots(context(TREE)) as ComparisonNode[];
-			assert.deepEqual(roots.map((r) => `${r.label} ${r.description}`), ['feature-3 ← feature-2', 'feature-2 ← feature-1', 'feature-1 ← master']);
-			const [top, middle] = roots;
+			// the branch checked out is the Changes view's: here it is a row, and no more
+			assert.deepEqual(roots.map((r) => [r.label, r.description, r.leaf === true]), [['feature-3', 'shown in Changes', true], ['feature-2', undefined, false], ['feature-1', undefined, false]]);
+			const [top, middle, bottom] = roots;
 			const children = await childrenOf(middle, TREE);
-			assert.deepEqual(children.map(label), ['Commits', 'src']);
-			assert.deepEqual((await childrenOf(children[0], TREE)).map(label), ['two a']);
+			// its files, and not its commits: those are the graph's
+			assert.deepEqual(children.map(label), ['src']);
 			assert.deepEqual(middle.files!.map((f) => f.change.path), ['src/a.ts', 'src/b.ts']);
-			// Next File stays in the layer, and doesn't wander into its commits
+			// Next File stays in the layer
 			assert.deepEqual(await walk(middle.files![0], roots, TREE), ['src/a.ts', 'src/b.ts']);
-			assert.deepEqual(await walk(top.files?.[0] ?? (await childrenOf(top, TREE), top.files![0]), roots, TREE), ['src/deep/nested/three.ts']);
-			// and within the layer's commits it walks those
-			const [commit] = await childrenOf(children[0], TREE);
-			const inCommit = (await childrenOf((await childrenOf(commit, TREE))[0], TREE))[0] as FileNode;
-			assert.deepEqual(await walk(inCommit, roots, TREE), ['src/a.ts', 'src/b.ts']);
+			assert.equal(await firstFile(top, 1, TREE), undefined);
+			await childrenOf(bottom, TREE);
+			assert.deepEqual(await walk(bottom.files![0], roots, TREE), ['src/one.ts', 'README.md']);
 		});
 
 		test(2)('Stack: pull requests name the parents, and a rebased parent is flagged', async () => {
@@ -193,7 +193,7 @@ export function viewsSuite(part: number): void {
 			repo.git('checkout', '-q', 'feature-3');
 			try {
 				const roots = await stackRoots(context(TREE, [pr(1, 'feature-1', 'master'), pr(2, 'feature-2', 'feature-1'), pr(3, 'feature-3', 'feature-2')])) as ComparisonNode[];
-				assert.deepEqual(roots.map((r) => `${r.label} ${r.description}`), ['feature-3 ← feature-2 · #3', 'feature-2 ← feature-1 · #2 · draft · behind parent', 'feature-1 ← master · #1']);
+				assert.deepEqual(roots.map((r) => `${r.label} ${r.description}`), ['feature-3 #3 · shown in Changes', 'feature-2 #2 · draft · needs restack', 'feature-1 #1']);
 				// the context menu: Checkout Branch on every layer but the one we're on
 				assert.deepEqual(roots.map((r) => r.contextValue), ['betterdiff.layer.current.pr', 'betterdiff.layer.pr', 'betterdiff.layer.pr']);
 				assert.deepEqual(roots.map((r) => r.branch), ['feature-3', 'feature-2', 'feature-1']);
@@ -231,11 +231,6 @@ export function viewsSuite(part: number): void {
 			assert.ok(found && found !== old && found.kind === 'file');
 			assert.equal(found.change.path, 'src/b.ts');
 			assert.equal(await locate('stack/feature-2/file:nope.ts', async () => after, TREE), undefined);
-			// in a commit inside a layer's group
-			const [group] = await childrenOf(before[1], TREE);
-			const [commit] = await childrenOf(group, TREE);
-			const file = (await childrenOf((await childrenOf(commit, TREE))[0], TREE))[0];
-			assert.equal((await locate(file.id, async () => after, TREE))?.id, file.id);
 		});
 
 		test(2)('moves: what each side of a file shows', async () => {

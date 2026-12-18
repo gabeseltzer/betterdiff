@@ -6,7 +6,7 @@ import { changedFiles, commitComparison, commitsBetween } from '../../git/model'
 import { rewriteCommit } from '../../git/rewrite';
 import { blameLines, deletedLines, fingerprints, patchIdOf, patchIdsOf, patchText, pathsOf, sinceReviewed } from '../../review/state';
 import { type CommitNode, childrenOf } from '../../views/nodes';
-import { graphRows } from '../../views/graph';
+import { graphRows, sharedPrefix } from '../../views/graph';
 import { commitGraph } from '../../views/roots';
 import { lines } from '../repo';
 import { LIST, harness } from './reviewRepo';
@@ -210,6 +210,24 @@ suite('review', function () {
 		assert.deepEqual(graph.divider?.fold, { sha: b, count: 1 });
 		const said = graphRows(graph).map((r) => [r.subject, r.review && [r.review.reviewed, r.review.folded]]);
 		assert.deepEqual(said, [['c', [false, false]], ['b', [true, false]], ['a', [true, true]], ['base', undefined]]);
+		// how far the review is: of the commits above its start
+		assert.deepEqual(graph.progress, { viewed: 1, total: 2, changed: 0 });
+		assert.deepEqual([graph.divider?.label, graph.divider?.up, graph.divider?.down], ['Review starts here', true, true]);
+
+		// one of c's two files viewed: the commit is half looked at
+		const s = await state(context);
+		const commit = s.commits.at(-1)!;
+		const node: CommitNode = { kind: 'commit', id: commit.sha, git: context().git, root: context().root, commit, cmp: commitComparison(commit) };
+		await childrenOf(node, LIST);
+		await review.setViewed(node.files!.find((f) => f.change.path === 'c.ts')!, true);
+		const c = (await commitGraph(context())).rows.find((r) => r.sha === commit.sha)?.review;
+		assert.deepEqual([c?.reviewed, c?.partial, c?.left], [false, true, 1]);
+	});
+
+	test('branches are named in the graph by what they do not share', () => {
+		assert.equal(sharedPrefix(['feature/retry-queue', 'feature/retry-ui', 'feature/queue-core']), 'feature/');
+		assert.equal(sharedPrefix(['feature-1', 'feature-2']), '');
+		assert.equal(sharedPrefix(['only/one']), '');
 	});
 
 	test('one git command answers for every file and every commit, and commits are only asked once', async () => {

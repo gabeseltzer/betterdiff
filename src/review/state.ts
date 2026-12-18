@@ -112,6 +112,19 @@ export async function pathsOf(git: Git, commits: readonly Pick<Commit, 'sha'>[])
 	return new Map(await Promise.all(commits.map(async (c) => [c.sha, await commitPaths.get(key(c.sha))!] as const)));
 }
 
+/**
+ * How many of `commits` are viewed: marked so, or with every file they changed viewed (which is
+ * all a commit of a branch that isn't checked out can be).
+ */
+export async function viewedCount(git: Git, data: ReviewData, commits: readonly Commit[]): Promise<number> {
+	const [ids, paths] = await Promise.all([patchIdsOf(git, commits), pathsOf(git, commits)]);
+	return commits.filter((c, i) => {
+		const files = paths.get(c.sha) ?? [];
+		const seen = data.viewed[`commit:${ids[i]}`];
+		return data.reviewed[ids[i]] !== undefined || (files.length > 0 && seen !== undefined && files.every((p) => seen[p] !== undefined));
+	}).length;
+}
+
 export interface ReviewState {
 	/** the branch's commits since it forked, oldest first */
 	commits: Commit[];

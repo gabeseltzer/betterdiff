@@ -1,7 +1,7 @@
 // The Commits view's webview: draws the rows src/views/graph.ts lays out, in the manner of VS
 // Code's Source Control Graph. A commit opens to the files it changed; a file opens its diff.
-// A commit of the checked-out branch has a checkbox (reviewed), a file has one too (viewed), and
-// a line across the graph marks the review base: where the Branch view's comparison starts.
+// A commit of the checked-out branch has a checkbox (viewed), and so has a file. A line across
+// the graph marks where the review starts: the Changes view's comparison is of what is above it.
 (function () {
 	const vscode = acquireVsCodeApi();
 	const NS = 'http://www.w3.org/2000/svg';
@@ -19,8 +19,10 @@
 	let selected;
 	/** a row to scroll to once it's drawn */
 	let reveal;
-	/** the review base: { beforeId, label, set, fold } */
+	/** where the review starts: { beforeId, label, detail, set, fold, up, down } */
 	let divider;
+	/** { viewed, total, changed } of the commits above it */
+	let progress;
 
 	const x = (column) => W * (column + 1);
 	const save = () => vscode.setState({ expanded: [...expanded] });
@@ -45,22 +47,17 @@
 
 	const line = (d, color) => shape('path', `lane c-${color}`, { d });
 
-	function checkbox(on, kind, title) {
-		const box = el('span', `check ${kind}${on ? ' on' : ''}`);
+	/** `state`: true, false, or 'partial' (some of a commit's files are viewed) */
+	function checkbox(state, title) {
+		const box = el('span', `check${state === true ? ' on' : state === 'partial' ? ' part' : ''}`);
 		box.setAttribute('role', 'checkbox');
-		box.setAttribute('aria-checked', String(on));
+		box.setAttribute('aria-checked', state === 'partial' ? 'mixed' : String(state));
 		box.title = title;
 		return box;
 	}
 
 	/** Keeps the graphs in one column on rows that have no checkbox. */
 	const noCheckbox = () => el('span', 'check none');
-
-	function flag() {
-		const svg = shape('svg', 'flag', { width: 14, height: 14, viewBox: '0 0 14 14' });
-		svg.append(shape('path', '', { d: 'M3 13V1.5h7.5L9 4l1.5 2.5H3' }));
-		return svg;
-	}
 
 	function canvas(columns) {
 		const width = W * (columns + 1);
@@ -110,7 +107,9 @@
 
 	function commitRow(row) {
 		const { review } = row;
-		const div = el('div', `row ${row.kind}${review?.reviewed ? ' reviewed' : ''}${review?.folded ? ' folded' : ''}`);
+		// below the review start a commit is out of the review: no checkbox, and it recedes
+		const inReview = review && !review.folded;
+		const div = el('div', `row ${row.kind}${review?.reviewed ? ' viewed' : ''}${review?.folded ? ' below' : ''}`);
 		div.dataset.id = row.id;
 		div.tabIndex = -1;
 		div.title = row.tooltip;
@@ -122,32 +121,26 @@
 			div.dataset.sha = row.sha;
 			div.dataset.vscodeContext = JSON.stringify({
 				webviewSection: 'commit', betterdiffSha: true, sha: row.sha,
-				betterdiffReviewable: Boolean(review), betterdiffReviewed: Boolean(review?.reviewed), betterdiffAmended: Boolean(review?.amended),
+				betterdiffReviewable: Boolean(review), betterdiffViewed: Boolean(review?.reviewed), betterdiffChanged: Boolean(review?.amended),
 			});
 		}
-		div.append(review ? checkbox(review.reviewed, 'square', review.reviewed ? 'Reviewed' : 'Mark as reviewed') : noCheckbox(), graphOf(row), el('span', 'subject', row.subject));
+		const state = review?.reviewed ? true : review?.partial || review?.amended ? 'partial' : false;
+		const title = state === true ? 'Viewed' : state === 'partial' ? `${review.left === 1 ? '1 file' : `${review.left} files`} left to view: mark as viewed` : 'Mark as viewed';
+		div.append(inReview ? checkbox(state, title) : noCheckbox(), graphOf(row), el('span', 'subject', row.subject));
 		div.append(el('span', 'desc', row.description ?? ''));
-		if (review?.folded) {
-			div.append(el('span', `tag${review.reviewed ? '' : ' warn'}`, review.reviewed ? 'folded' : 'folded, not reviewed'));
-		}
 		if (review?.amended) {
-			const changed = el('span', 'tag warn amended', 'changed since reviewed');
-			changed.title = 'Show what changed in this commit since it was reviewed';
+			// a button: it opens what changed
+			const changed = el('button', 'chip changed', review.partial ? `${review.left === 1 ? '1 file' : `${review.left} files`} changed` : 'changed');
+			changed.title = 'This commit changed since you viewed it: show what changed';
 			div.append(changed);
-		}
-		if (review && !review.folded) {
-			const act = el('span', 'act');
-			act.title = 'Set review base here: this commit and those below it leave the branch comparison';
-			// its own menu (to hide it), not the commit's: what the row says is inherited, so say otherwise
-			act.dataset.vscodeContext = JSON.stringify({ webviewSection: 'baseAction', betterdiffSha: false });
-			act.append(flag(), el('span', 'act-label', 'Set base here'));
-			div.append(act);
 		}
 		if (row.badges.length) {
 			const badges = el('span', 'badges');
 			for (const b of row.badges) {
-				const badge = el('span', `badge c-${b.color}${b.current ? ' current' : ''}${b.remote ? ' remote' : ''}`, b.prNumber ? `${b.label} #${b.prNumber}` : b.label);
-				badge.title = b.current ? `${b.label} (checked out)` : b.remote ? `${b.label}: the commits above it are not pushed` : b.label;
+				const badge = b.remote
+					? el('span', 'pushed', '\u2601\uFE0E')
+					: el('span', `badge c-${b.color}${b.current ? ' current' : ''}`, b.label);
+				badge.title = b.title;
 				if (b.branch) {
 					badge.dataset.vscodeContext = JSON.stringify({
 						webviewSection: 'ref', branch: b.branch, prUrl: b.prUrl,
@@ -161,18 +154,37 @@
 		return div;
 	}
 
-	/** The review base: a line above the commits that are folded into it. */
+	/** Where the review starts: a line above the commits that are out of it, with what moves it. */
 	function dividerRow(above) {
 		const div = el('div', `row divider${divider.set ? ' set' : ''}`);
 		div.tabIndex = -1;
-		div.title = 'The Branch view compares from here. Right-click a commit to move it.';
-		div.dataset.vscodeContext = JSON.stringify({ webviewSection: 'reviewBase', betterdiffBaseSet: divider.set, betterdiffStacked: divider.stacked, betterdiffFoldable: Boolean(divider.fold) });
-		div.append(noCheckbox(), above ? lanesBelow(above) : canvas(0), flag(), el('span', 'subject', divider.label), el('span', 'desc', ''));
+		div.title = `The Changes view compares from here (${divider.detail}). The arrows move it a commit; a commit's context menu puts it anywhere.`;
+		div.dataset.vscodeContext = JSON.stringify({ webviewSection: 'reviewStart', betterdiffStartSet: divider.set, betterdiffStacked: divider.stacked, betterdiffSkippable: Boolean(divider.fold) });
+		div.append(noCheckbox(), above ? lanesBelow(above) : canvas(0), el('span', 'subject', divider.label), el('span', 'desc', divider.detail));
 		if (divider.fold) {
-			const fold = el('button', 'fold', `Fold ${divider.fold.count} reviewed`);
-			fold.title = 'Move the review base up over the reviewed commits right above it';
+			const fold = el('button', 'move fold', `Past ${divider.fold.count} viewed`);
+			fold.title = 'Move the review start up past the viewed commits right above it';
 			div.append(fold);
 		}
+		const arrow = (dir, enabled, label, title) => {
+			const button = el('button', 'move step', label);
+			button.dataset.dir = String(dir);
+			button.title = title;
+			button.disabled = !enabled;
+			div.append(button);
+		};
+		arrow(1, divider.up, '\u25B2', 'Move the review start up a commit: the commit above leaves the review');
+		arrow(-1, divider.down, '\u25BC', 'Move the review start down a commit: the commit below comes into the review');
+		return div;
+	}
+
+	/** How far the review is: a thin bar above the graph. */
+	function progressRow() {
+		const div = el('div', 'progress');
+		div.title = `${progress.viewed} of ${progress.total} commits viewed`;
+		const done = el('span', 'done');
+		done.style.width = `${Math.round(100 * progress.viewed / progress.total)}%`;
+		div.append(done);
 		return div;
 	}
 
@@ -183,7 +195,8 @@
 		div.tabIndex = -1;
 		div.title = file.tooltip;
 		div.setAttribute('role', 'treeitem');
-		div.append(checkbox(file.viewed, 'round', file.viewed ? 'Viewed' : 'Mark as viewed'), lanesBelow(row), el('span', 'name', file.name), el('span', 'desc', file.description), el('span', `status s-${file.status}`, file.letter));
+		// the lanes stay in their column; the file's checkbox is under its commit's subject
+		div.append(noCheckbox(), lanesBelow(row), checkbox(file.viewed, file.viewed ? 'Viewed' : 'Mark as viewed'), el('span', 'name', file.name), el('span', 'desc', file.description), el('span', `status s-${file.status}`, file.letter));
 		return div;
 	}
 
@@ -199,7 +212,7 @@
 
 	function render() {
 		const focused = list.contains(document.activeElement) ? document.activeElement.dataset?.id : undefined;
-		const nodes = messages.map(messageRow);
+		const nodes = [...(progress ? [progressRow()] : []), ...messages.map(messageRow)];
 		let fileCount = 0;
 		let placed = false;
 		for (const [i, row] of rows.entries()) {
@@ -281,6 +294,13 @@
 			vscode.postMessage({ type: 'fold' });
 			return true;
 		}
+		const step = target.closest('.step');
+		if (step) {
+			if (!step.disabled) {
+				vscode.postMessage({ type: 'moveStart', dir: Number(step.dataset.dir) });
+			}
+			return true;
+		}
 		const box = target.closest('.check');
 		if (box && !box.classList.contains('none')) {
 			if (node.classList.contains('file')) {
@@ -296,12 +316,8 @@
 			}
 			return true;
 		}
-		if (target.closest('.amended') && node.dataset.sha) {
-			vscode.postMessage({ type: 'amended', sha: node.dataset.sha });
-			return true;
-		}
-		if (target.closest('.act') && node.dataset.sha) {
-			vscode.postMessage({ type: 'base', sha: node.dataset.sha });
+		if (target.closest('.changed') && node.dataset.sha) {
+			vscode.postMessage({ type: 'changed', sha: node.dataset.sha });
 			return true;
 		}
 		return false;
@@ -315,7 +331,7 @@
 	});
 
 	list.addEventListener('keydown', (e) => {
-		const all = [...list.children];
+		const all = [...list.querySelectorAll('.row')];
 		const node = document.activeElement?.closest?.('.row');
 		const at = all.indexOf(node);
 		const go = (to) => {
@@ -363,7 +379,7 @@
 				rows = data.rows;
 				messages = data.messages;
 				divider = data.divider;
-				document.body.dataset.baseAction = data.baseAction ?? 'label';
+				progress = data.progress;
 				const ids = new Set(rows.map((r) => r.id));
 				for (const id of [...expanded]) {
 					if (!ids.has(id)) {

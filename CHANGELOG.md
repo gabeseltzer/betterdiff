@@ -1,5 +1,44 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+A pass over how the views say what they show. Commands and settings are renamed with it: custom
+keybindings and settings that name the old ones need the new names (below).
+
+- **Changes** (was Branch): each comparison is named for what it is looked at for, with what it
+  compares after it: **Branch changes** (`vs origin/master · 3 of 5 viewed`), **Not pushed** (`2 to
+  push · 3 to pull`), **Rebase check** / **Merge check**. What narrows Branch changes is its first
+  row, with what undoes it: `Only files of … · Show all` while a commit is open in the Commits
+  view, `Review starts after … · Reset` when the review start was moved.
+- **Stack** is a map: each branch with its pull request, `needs restack`, and how many of its
+  commits are viewed. The branch checked out no longer opens to the files the Changes view
+  already lists, and no branch lists its commits (the graph does).
+- **Commits**: the header says how far the review is (`1 of 3 viewed · 1 changed`), with a bar
+  above the graph. A row is its subject: author and date are in the tooltip, a branch is named by
+  what its name doesn't share with the others, and the remote branch is a cloud. A commit with
+  some files viewed, or one that changed since it was viewed, has a dash in its box; the latter
+  has a button (`1 file changed`) that opens what changed.
+- One word, one checkbox: files and commits are both **viewed**, with the same box. "Reviewed" and
+  "folded" are gone.
+- The review base is **Review starts here**: the line has arrows that move it a commit up or
+  down, and **Past n viewed**. The button that appeared on every commit under the pointer is
+  gone, with its setting; commits below the line are dimmed and have no checkbox.
+- In a diff: a check on the title bar (`Alt+V`) marks the file viewed and opens the next one (the
+  filled one unmarks it); the tab says `file · 2 of 3 · list`; the status bar says where the diff
+  is in its list and how far the review is. For a file of a commit that changed since it was
+  viewed, **Show Only What Changed Since Viewed** puts the commit as it was viewed on the left.
+- Next / Previous Commit have arrows for icons, not the debugger's steps.
+
+Renamed commands: `review.toggleReviewed` → `review.toggleViewed`, `review.setBase` →
+`review.startAfter`, `review.reviewAndSetBase` → `review.viewAndStartAfter`, `review.fold` →
+`review.skipViewed`, `review.resetBase` → `review.resetStart`, `review.followStack` →
+`review.startAtBranchBelow`, `review.showAmended` → `review.showChanged` (all under
+`betterdiff.`). Renamed setting: `betterdiff.review.dimReviewed` → `betterdiff.review.dimViewed`.
+Removed: `betterdiff.review.baseAction` and **Hide the "Set Base Here" Button**.
+
 ## 0.1.10
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a

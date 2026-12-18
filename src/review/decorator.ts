@@ -71,7 +71,7 @@ export class ReviewDecorator implements vscode.Disposable {
 				const last = editor.document.lineCount;
 				return (onRight ? sides.right : sides.left).filter((l) => l.line <= last).map((l) => ({
 					range: new vscode.Range(l.line - 1, 0, l.line - 1, 0),
-					hoverMessage: `${onRight ? 'Reviewed in' : 'Deleted by the reviewed'} ${l.commit}`,
+					hoverMessage: `${onRight ? 'Viewed in' : 'Deleted by the viewed'} ${l.commit}`,
 				}));
 			}
 		}

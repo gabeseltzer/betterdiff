@@ -2,7 +2,7 @@
 import { type Folder, buildFileTree } from '../fileTree';
 import type { Git } from '../git/exec';
 import type { PullRequest } from '../git/github';
-import { type Commit, type Comparison, type FileChange, WORKING_TREE, changedFiles, commitComparison, commitsBetween, isDirty } from '../git/model';
+import { type Commit, type Comparison, type FileChange, WORKING_TREE, changedFiles, isDirty } from '../git/model';
 import type { MoveIndex } from '../moves/annotate';
 
 interface NodeBase {
@@ -42,7 +42,7 @@ export interface ComparisonNode extends Owner {
 	icon: string;
 	contextValue?: string;
 	expanded?: boolean;
-	/** list this range's commits in a group above the files */
+	/** the commits it is the changes of: a file viewed in it is viewed in those of them that changed it */
 	commits?: { base: string; head: string };
 	pr?: PullRequest;
 	/** the branch this is a stack layer of */
@@ -58,15 +58,12 @@ export interface ComparisonNode extends Owner {
 	replay?: { oldBase: string; newBase: string; newBaseLabel: string; tip: string; tipLabel: string };
 	/** said in place of "No changes" */
 	emptyLabel?: string;
-}
-
-export interface GroupNode extends NodeBase {
-	kind: 'group';
-	label: string;
-	git: Git;
-	root: string;
-	range: { base: string; head: string };
-	scope: true;
+	/** said as the first rows under it: what narrows it, with the command that undoes that */
+	notes?: MessageNode[];
+	/** its row says how many of its files are viewed, once they are loaded */
+	progress?: boolean;
+	/** it has no rows under it: its files are another view's (the stack's branch that is checked out) */
+	leaf?: boolean;
 }
 
 export interface CommitNode extends Owner {
@@ -86,7 +83,7 @@ export interface FileNode extends NodeBase {
 	owner: ComparisonNode | CommitNode;
 }
 
-export type Node = MessageNode | ComparisonNode | GroupNode | CommitNode | FolderNode | FileNode;
+export type Node = MessageNode | ComparisonNode | CommitNode | FolderNode | FileNode;
 
 export interface Settings {
 	layout: 'tree' | 'list';
@@ -94,21 +91,14 @@ export interface Settings {
 	includeWorkingTree: boolean;
 	/** a commit is picked in the Commits view: the branch comparison lists only the files it changed */
 	scopeFilter?: ReadonlySet<string>;
+	/** the picked commit, when the branch comparison follows it (lists its files only, or dims the others): said as a row */
+	scope?: { label: string; mode: 'filter' | 'dim' };
 }
 
 /** The comparison of the Branch view that the review base moves and a picked commit filters. */
 export const BRANCH_COMPARISON = 'branch/base';
 
 export const message = (id: string, label: string, extra: Partial<MessageNode> = {}): MessageNode => ({ kind: 'message', id, label, ...extra });
-
-/** The commits of a range as nodes, in the configured order. */
-export async function commitNodes(git: Git, root: string, range: { base: string; head: string }, idPrefix: string, settings: Settings, parent?: Node): Promise<CommitNode[]> {
-	const commits = await commitsBetween(git, range.base, range.head);
-	if (settings.commitsOrder === 'newestFirst') {
-		commits.reverse();
-	}
-	return commits.map((commit) => ({ kind: 'commit', id: `${idPrefix}/commit:${commit.sha}`, parent, git, root, commit, cmp: commitComparison(commit) }));
-}
 
 /** "Uncommitted changes" as the last step of a walk through commits; undefined when there are none. */
 export async function uncommittedNode(git: Git, root: string, headSha: string, headLabel: string, idPrefix: string, parent?: Node): Promise<ComparisonNode | undefined> {
@@ -162,17 +152,19 @@ async function load(node: Node, settings: Settings): Promise<Node[]> {
 			}
 			const files = fileNodes(node, changes, settings.layout);
 			const nodes: Node[] = [];
-			if (node.kind === 'comparison' && node.commits) {
-				nodes.push({ kind: 'group', id: `${node.id}/commits`, parent: node, label: 'Commits', git: node.git, root: node.root, range: node.commits, scope: true });
+			if (node.kind === 'comparison') {
+				nodes.push(...(node.notes ?? []).map((n) => ({ ...n, parent: node })));
+			}
+			if (node.id === BRANCH_COMPARISON && settings.scope) {
+				// a list that follows the open commit says so, where it can be stopped
+				nodes.push(message(`${node.id}/scope`, `${settings.scope.mode === 'filter' ? 'Only files of' : 'Highlighting files of'} ${settings.scope.label}`, {
+					parent: node, description: 'Show all', icon: 'filter', command: { command: 'betterdiff.review.clearPick', title: 'Show All Files' },
+				}));
 			}
 			if (files.length === 0) {
-				nodes.push(message(`${node.id}/empty`, only ? 'No files of the picked commit are in this comparison' : (node.kind === 'comparison' && node.emptyLabel) || 'No changes', { parent: node }));
+				nodes.push(message(`${node.id}/empty`, only ? 'No files of the open commit are in this comparison' : (node.kind === 'comparison' && node.emptyLabel) || 'No changes', { parent: node }));
 			}
 			return [...nodes, ...files];
-		}
-		case 'group': {
-			const commits = await commitNodes(node.git, node.root, node.range, node.id, settings, node);
-			return commits.length ? commits : [message(`${node.id}/empty`, 'No commits', { parent: node })];
 		}
 		default:
 			return [];
@@ -187,12 +179,12 @@ export function childrenOf(node: Node, settings: Settings): Promise<Node[]> {
 
 export type Direction = 1 | -1;
 
-/** The first file at or under `node` (the last, going backwards). Groups are entered only from inside. */
+/** The first file at or under `node` (the last, going backwards). */
 export async function firstFile(node: Node, dir: Direction, settings: Settings): Promise<FileNode | undefined> {
 	if (node.kind === 'file') {
 		return node;
 	}
-	if (node.kind === 'message' || node.kind === 'group') {
+	if (node.kind === 'message' || (node.kind === 'comparison' && node.leaf)) {
 		return undefined;
 	}
 	const children = await childrenOf(node, settings);
@@ -205,7 +197,7 @@ export async function firstFile(node: Node, dir: Direction, settings: Settings):
 	return undefined;
 }
 
-const isScope = (n: Node) => (n.kind === 'group' || n.kind === 'comparison') && n.scope === true;
+const isScope = (n: Node) => n.kind === 'comparison' && n.scope === true;
 
 /**
  * The file after `from` in the order the tree shows (before it, going backwards), expanding

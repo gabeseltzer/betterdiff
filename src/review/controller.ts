@@ -185,6 +185,26 @@ export class ReviewController {
 		await this.store.update(at.root, at.key, carry);
 	}
 
+	/**
+	 * Moves the base a commit up (the commit right above it leaves the comparison) or down (the
+	 * commit it is at comes back in; from the branch's first commit, to the merge base). False
+	 * when there is nowhere to go.
+	 */
+	async moveBase(dir: 1 | -1): Promise<boolean> {
+		const state = (await this.current())?.state;
+		if (!state) {
+			return false;
+		}
+		const at = state.base ? state.commits.findIndex((c) => c.sha === state.base?.sha) : -1;
+		const to = state.commits[at + dir];
+		if (to) {
+			await this.setBase(to.sha);
+		} else if (dir === -1 && at === 0) {
+			await this.resetBase('merge-base');
+		}
+		return to !== undefined || (dir === -1 && at === 0);
+	}
+
 	/** Moves the base up over the reviewed commits right above it. False when there are none. */
 	async fold(): Promise<boolean> {
 		const to = (await this.current())?.state.fold?.to;

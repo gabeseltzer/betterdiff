@@ -18,16 +18,15 @@ export interface GraphHost {
 	movesFor(owner: ComparisonNode | CommitNode): Promise<MoveIndex | undefined>;
 	open(file: FileNode): Promise<void>;
 	review: {
-		/** how a row offers Set Review Base Here: 'label', 'icon' or 'menu' (the context menu only) */
-		baseAction(): string;
 		toggle(sha: string): Promise<void>;
-		setBase(sha: string): Promise<void>;
+		/** moves the review start a commit up or down */
+		moveStart(dir: 1 | -1): Promise<unknown>;
 		fold(): Promise<unknown>;
 		setViewed(file: FileNode, viewed: boolean): Promise<void>;
 		viewedIn(owner: ComparisonNode | CommitNode): Promise<ReadonlySet<string>>;
 	};
-	/** what changed in a commit since it was reviewed */
-	showAmended(sha: string): Promise<void>;
+	/** what changed in a commit since it was viewed */
+	showChanged(sha: string): Promise<void>;
 	/** a commit was opened (or, without one, closed): the Branch view follows it */
 	pick(owner: ComparisonNode | CommitNode | undefined): void;
 }
@@ -54,15 +53,15 @@ type FromWebview =
 	| { type: 'open'; id: string }
 	| { type: 'command'; command: string }
 	| { type: 'review'; sha: string }
-	| { type: 'base'; sha: string }
+	| { type: 'moveStart'; dir: 1 | -1 }
 	| { type: 'fold' }
 	| { type: 'viewed'; id: string; viewed: boolean }
-	| { type: 'amended'; sha: string }
+	| { type: 'changed'; sha: string }
 	| { type: 'pick'; id?: string }
 	| { type: 'rendered'; rows: number; files: number; selected?: string };
 
 type ToWebview =
-	| { type: 'model'; rows: RowModel[]; messages: MessageModel[]; divider?: DividerModel; baseAction: string }
+	| { type: 'model'; rows: RowModel[]; messages: MessageModel[]; divider?: DividerModel; progress?: CommitGraph['progress'] }
 	| { type: 'files'; id: string; files: FileModel[] }
 	| { type: 'select'; id: string; owner: string };
 
@@ -130,6 +129,7 @@ export class GraphView implements vscode.WebviewViewProvider {
 		let rows: RowModel[] = [];
 		let divider: DividerModel | undefined;
 		let said: MessageNode[] = [];
+		let progress: CommitGraph['progress'];
 		try {
 			const graph = await this.host.graph();
 			if (!graph) {
@@ -139,6 +139,7 @@ export class GraphView implements vscode.WebviewViewProvider {
 			} else {
 				rows = graphRows(graph);
 				divider = dividerModel(graph);
+				progress = graph.progress;
 				said = graph.notes ?? [];
 			}
 		} catch (e) {
@@ -148,7 +149,11 @@ export class GraphView implements vscode.WebviewViewProvider {
 			return; // a newer one is on its way
 		}
 		this.commands = new Set(said.flatMap((m) => m.command?.command ?? []));
-		this.post({ type: 'model', rows, messages: said.map((m) => ({ label: m.label, description: m.description, command: m.command?.command })), divider, baseAction: this.host.review.baseAction() });
+		// how far the review is, beside the view's name
+		if (this.view) {
+			this.view.description = progress ? [`${progress.viewed} of ${progress.total} viewed`, progress.changed > 0 && `${progress.changed} changed`].filter(Boolean).join(' · ') : undefined;
+		}
+		this.post({ type: 'model', rows, messages: said.map((m) => ({ label: m.label, description: m.description, command: m.command?.command })), divider, progress });
 	}
 
 	private async receive(message: FromWebview): Promise<void> {
@@ -173,8 +178,9 @@ export class GraphView implements vscode.WebviewViewProvider {
 				return;
 			case 'review':
 				return this.host.review.toggle(message.sha);
-			case 'base':
-				return this.host.review.setBase(message.sha);
+			case 'moveStart':
+				await this.host.review.moveStart(message.dir === 1 ? 1 : -1);
+				return;
 			case 'fold':
 				await this.host.review.fold();
 				return;
@@ -185,8 +191,8 @@ export class GraphView implements vscode.WebviewViewProvider {
 				}
 				return;
 			}
-			case 'amended':
-				return this.host.showAmended(message.sha);
+			case 'changed':
+				return this.host.showChanged(message.sha);
 			case 'pick': {
 				const node = message.id === undefined ? undefined : await this.host.provider.locate(message.id);
 				if (node?.kind === 'commit' || node?.kind === 'comparison') {

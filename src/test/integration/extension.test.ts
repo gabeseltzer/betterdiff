@@ -51,7 +51,7 @@ suite('Better Diff in VS Code', () => {
 	teardown(() => vscode.commands.executeCommand('workbench.action.closeAllEditors'));
 
 	test('the three views list the branch, its stack and its commits', async () => {
-		assert.deepEqual((await api.views.branch.getChildren()).map(label), ['feature-3 ↔ feature-2', 'feature-3 is not on the remote']);
+		assert.deepEqual((await api.views.branch.getChildren()).map(label), ['Branch changes', 'feature-3 is not on the remote']);
 		assert.deepEqual((await api.views.stack.getChildren()).map(label).slice(0, 3), ['feature-3', 'feature-2', 'feature-1']);
 		assert.deepEqual((await api.views.commits.getChildren()).map(label), ['one a', 'one b', 'one c', 'two a', 'three a']);
 	});
@@ -81,14 +81,14 @@ suite('Better Diff in VS Code', () => {
 	test('a file opens as a side-by-side diff of two revisions, and Next / Previous File walk the list', async () => {
 		const [, layer] = await api.views.stack.getChildren();
 		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(layer, 'src/b.ts', 'stack'));
-		const diff = await diffNamed('b.ts (feature-1 ↔ feature-2)');
+		const diff = await diffNamed('b.ts · 2 of 2 · feature-2');
 		assert.equal((await editorOf(diff.original)).document.getText(), '// b\nexport const b = 2;\n');
 		assert.match((await editorOf(diff.modified)).document.getText(), /export function alpha/);
 
 		await vscode.commands.executeCommand('betterdiff.previousFile');
-		await diffNamed('a.ts (feature-1 ↔ feature-2)');
+		await diffNamed('a.ts · 1 of 2 · feature-2');
 		await vscode.commands.executeCommand('betterdiff.nextFile');
-		await diffNamed('b.ts (feature-1 ↔ feature-2)');
+		await diffNamed('b.ts · 2 of 2 · feature-2');
 	});
 
 	test('moved code is marked on both sides, and the move can be followed and compared', async () => {
@@ -152,7 +152,7 @@ suite('Better Diff in VS Code', () => {
 	test('a language server tells the two sides of a diff apart, so each has its own symbols', async () => {
 		const [, layer] = await api.views.stack.getChildren();
 		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(layer, 'src/b.ts', 'stack'));
-		const diff = await diffNamed('b.ts (feature-1 ↔ feature-2)');
+		const diff = await diffNamed('b.ts · 2 of 2 · feature-2');
 		const symbols = (uri: vscode.Uri) => until(`symbols of ${uri.path}`, async () => {
 			const found = await vscode.commands.executeCommand<vscode.DocumentSymbol[] | undefined>('vscode.executeDocumentSymbolProvider', uri);
 			return found?.length ? found.map((s) => s.name).sort() : undefined;
@@ -305,7 +305,7 @@ suite('Better Diff in VS Code', () => {
 		try {
 			const [, layer] = await api.views.stack.getChildren();
 			await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(layer, 'src/b.ts', 'stack'));
-			const diff = await diffNamed('b.ts (feature-1 ↔ feature-2)');
+			const diff = await diffNamed('b.ts · 2 of 2 · feature-2');
 			// "export const b = 2;" on the second line of both sides: the left side from a copy
 			for (const uri of [diff.original, diff.modified]) {
 				const tokens = await until(`the language server's tokens of ${uri.path}`, async () => {
@@ -349,7 +349,7 @@ suite('Better Diff in VS Code', () => {
 			assert.equal(diff.original.scheme, 'betterdiff', 'the commit before had another text');
 			assert.equal(diff.modified.scheme, 'file');
 			assert.ok(samePath(diff.modified.fsPath, readme));
-			assert.match(diff.label, /^README\.md \(/, 'named for the commits all the same');
+			assert.match(diff.label, /^README\.md · /, 'named for the commit all the same');
 			assert.equal(api.opener.active(), file);
 			assert.equal(api.opener.sides(file).onDisk, 'right');
 
@@ -385,7 +385,7 @@ suite('Better Diff in VS Code', () => {
 		const [base] = await api.views.branch.getChildren();
 		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(base, 'src/deep/nested/three.ts', 'branch'));
 		const diff = await diffNamed('three.ts');
-		assert.match(diff.label, /↔ working tree\)$/);
+		assert.match(diff.label, /· Branch changes$/);
 		assert.equal(diff.modified.scheme, 'file');
 	});
 
@@ -393,7 +393,7 @@ suite('Better Diff in VS Code', () => {
 		const [, layer] = await api.views.stack.getChildren();
 		// with the cursor in the right side, on its fourth line
 		await api.opener.show(await fileIn(layer, 'src/b.ts', 'stack'), { reveal: { side: 'right', line: 4 } });
-		const diff = await diffNamed('b.ts (feature-1 ↔ feature-2)');
+		const diff = await diffNamed('b.ts · 2 of 2 · feature-2');
 		await until('the cursor in the right side', () => {
 			const e = vscode.window.activeTextEditor;
 			return e?.document.uri.toString() === diff.modified.toString() && e.selection.active.line === 3;
@@ -407,7 +407,22 @@ suite('Better Diff in VS Code', () => {
 		assert.equal(editor.selection.active.line, 3);
 	});
 
-	test('review: reviewed lines are dimmed, a file walks its commits, and the review base shortens the branch comparison', async () => {
+	test('Viewed, next: the file of the diff in front is ticked, and the next one opens', async () => {
+		const layer = async () => (await api.views.stack.getChildren())[1] as ComparisonNode;
+		await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(await layer(), 'src/a.ts', 'stack'));
+		await diffNamed('a.ts · 1 of 2 · feature-2');
+		try {
+			await vscode.commands.executeCommand('betterdiff.review.viewedNext');
+			await diffNamed('b.ts · 2 of 2 · feature-2');
+			const now = await layer();
+			await fileIn(now, 'src/a.ts', 'stack');
+			assert.deepEqual([...await api.review.viewedIn(now)], ['src/a.ts']);
+		} finally {
+			await api.review.setViewed(await fileIn(await layer(), 'src/a.ts', 'stack'), false);
+		}
+	});
+
+	test('review: viewed lines are dimmed, a file walks its commits, and the review start shortens the branch comparison', async () => {
 		const commits = await api.views.commits.getChildren() as CommitNode[];
 		const [oneA, , oneC] = commits;
 		assert.deepEqual([oneA.commit.subject, oneC.commit.subject], ['one a', 'one c']);
@@ -415,13 +430,17 @@ suite('Better Diff in VS Code', () => {
 		try {
 			// stacked on feature-2, the branch starts there: the whole stack is asked for
 			await api.review.resetBase();
-			await until('the comparison from the merge base', async () => ((await branch()).label === 'feature-3 ↔ origin/master' ? true : undefined));
-			await vscode.commands.executeCommand('betterdiff.review.toggleReviewed', { sha: oneA.commit.sha });
+			await until('the comparison from the merge base', async () => ((await branch()).description?.startsWith('vs origin/master') ? true : undefined));
+			await vscode.commands.executeCommand('betterdiff.review.toggleViewed', { sha: oneA.commit.sha });
 			assert.deepEqual([...(await api.review.current())!.state.reviewed], [oneA.commit.sha]);
 
 			// src/one.ts: its first line is one a's, its second one c's
 			await vscode.commands.executeCommand('betterdiff.openFile', await fileIn(await branch(), 'src/one.ts', 'branch'));
-			const whole = await diffNamed('one.ts (origin/master');
+			const inBranch = () => until('one.ts in Branch changes', () => {
+				const diff = activeDiff();
+				return diff?.label.startsWith('one.ts') && diff.label.endsWith('Branch changes') ? diff : undefined;
+			});
+			const whole = await inBranch();
 			const dimmed = await until('the reviewed line dimmed', () => {
 				const lines = api.reviewDecorator.lines(whole.original, whole.modified).right;
 				return lines.length ? lines : undefined;
@@ -429,7 +448,7 @@ suite('Better Diff in VS Code', () => {
 			assert.deepEqual(dimmed.map((l) => [l.line, l.commit]), [[1, `${oneA.commit.short} one a`]]);
 
 			// back through the commits that changed the file, and forward to the branch again
-			const inCommit = (c: CommitNode) => until(`one.ts in ${c.commit.subject}`, () => (activeDiff()?.label.endsWith(`↔ ${c.commit.short})`) ? true : undefined));
+			const inCommit = (c: CommitNode) => until(`one.ts in ${c.commit.subject}`, () => (activeDiff()?.label.includes(`· ${c.commit.short} `) ? true : undefined));
 			await vscode.commands.executeCommand('betterdiff.previousFileCommit');
 			await inCommit(oneC);
 			await vscode.commands.executeCommand('betterdiff.previousFileCommit');
@@ -437,13 +456,13 @@ suite('Better Diff in VS Code', () => {
 			await vscode.commands.executeCommand('betterdiff.nextFileCommit');
 			await inCommit(oneC);
 			await vscode.commands.executeCommand('betterdiff.nextFileCommit');
-			await diffNamed('one.ts (origin/master');
+			await inBranch();
 
 			// one a is reviewed and right above the merge base: the base takes it in
-			await vscode.commands.executeCommand('betterdiff.review.fold');
+			await vscode.commands.executeCommand('betterdiff.review.skipViewed');
 			const moved = await until('the comparison from the review base', async () => {
 				const node = await branch();
-				return node.label === 'feature-3 ↔ review base' ? node : undefined;
+				return node.description?.startsWith('since ') ? node : undefined;
 			});
 			assert.equal(moved.cmp.base, oneA.commit.sha);
 
@@ -458,7 +477,7 @@ suite('Better Diff in VS Code', () => {
 			await api.review.resetBase('default');
 			await api.review.setReviewed(oneA.commit.sha, false);
 		}
-		assert.equal((await branch()).label, 'feature-3 ↔ feature-2');
+		assert.ok((await branch()).description?.startsWith('vs feature-2'));
 	});
 
 	test('worktrees, linked by an absolute or a relative path, are listed and shown in place of the repository', async () => {
@@ -466,7 +485,10 @@ suite('Better Diff in VS Code', () => {
 		const side = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'betterdiff-worktrees-')));
 		const [abs, rel] = [path.join(side, 'abs'), path.join(side, 'rel')];
 		const listed = () => api.repositories.entries.map((e) => [path.basename(e.root), e.branch, e.linked]);
-		const shown = async (name: string) => until(`${name} shown`, async () => (await api.views.branch.getChildren()).map(label)[0] === name || undefined);
+		const shown = async (branch: string, base: string) => until(`${branch} vs ${base} shown`, async () => {
+			const [first] = await api.views.branch.getChildren();
+			return (first.kind === 'comparison' && first.tooltip?.startsWith(`Everything ${branch} changed since it forked from ${base}`)) || undefined;
+		});
 		try {
 			assert.deepEqual(listed(), [[path.basename(root), 'feature-3', false]]);
 			git(root, 'worktree', 'add', '-q', abs, 'feature-1');
@@ -474,10 +496,10 @@ suite('Better Diff in VS Code', () => {
 			// no refresh: .git/worktrees is watched
 			await until('the worktrees', () => api.repositories.entries.length === 3 || undefined);
 			assert.deepEqual(listed(), [[path.basename(root), 'feature-3', false], ['abs', 'feature-1', true], ['rel', 'feature-2', true]]);
-			await shown('feature-3 ↔ feature-2');
+			await shown('feature-3', 'feature-2');
 
 			await vscode.commands.executeCommand('betterdiff.selectRepository', api.repositories.entries[2].root);
-			await shown('feature-2 ↔ feature-1');
+			await shown('feature-2', 'feature-1');
 			// its own files on disk are the right side
 			fs.writeFileSync(path.join(rel, 'README.md'), lines('# test', '', 'one', 'in the relative worktree'));
 			await api.refresh();
@@ -489,10 +511,10 @@ suite('Better Diff in VS Code', () => {
 			assert.equal(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), lines('# test', '', 'one'), 'the repository is as it was');
 
 			await vscode.commands.executeCommand('betterdiff.selectRepository', api.repositories.entries[1].root);
-			await shown('feature-1 ↔ origin/master');
+			await shown('feature-1', 'origin/master');
 			// a checkout in the worktree shown
 			git(abs, 'checkout', '-q', '-b', 'elsewhere');
-			await shown('elsewhere ↔ origin/master');
+			await shown('elsewhere', 'origin/master');
 		} finally {
 			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 			await vscode.commands.executeCommand('betterdiff.selectRepository', api.repositories.entries[0].root);
@@ -594,7 +616,7 @@ suite('Better Diff in VS Code', () => {
 			commit('mine', lines('# test, both'));
 			await api.refresh();
 
-			const rebased = await until('the rebased comparison', async () => (await api.views.branch.getChildren()).find((n) => label(n) === 'rebased ↔ origin/rebased rebased'));
+			const rebased = await until('the rebased comparison', async () => (await api.views.branch.getChildren()).find((n) => label(n) === 'Rebase check'));
 			const file = await fileIn(rebased, 'README.md', 'branch');
 			assert.equal(file.change.conflict, true);
 			assert.equal(api.views.branch.getTreeItem(file).contextValue, 'betterdiff.file.merge');

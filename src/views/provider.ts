@@ -72,6 +72,10 @@ export class DiffTreeProvider implements vscode.TreeDataProvider<Node> {
 		const children = await childrenOf(node, this.host.settings());
 		if ((node.kind === 'comparison' || node.kind === 'commit') && node.viewed === undefined && this.host.viewedIn) {
 			node.viewed = await this.host.viewedIn(node).catch(() => new Set<string>());
+			if (node.kind === 'comparison' && node.progress) {
+				// its row was drawn before its files were known: again, with how many are viewed
+				setTimeout(() => this.changed.fire(node), 0);
+			}
 		}
 		if ((node.kind === 'comparison' || node.kind === 'commit') && node.moves === undefined) {
 			// the file rows say how much of each file only moved, once that's known
@@ -123,18 +127,14 @@ export class DiffTreeProvider implements vscode.TreeDataProvider<Node> {
 				return item;
 			}
 			case 'comparison': {
-				const item = new vscode.TreeItem(node.label, node.expanded ? Expanded : Collapsed);
+				const item = new vscode.TreeItem(node.label, node.leaf ? None : node.expanded ? Expanded : Collapsed);
 				item.id = node.id;
-				item.description = node.description;
+				// how far through it the review is, once its files are known
+				const progress = node.progress && node.viewed && node.files?.length ? `${node.viewed.size} of ${node.files.length} viewed` : undefined;
+				item.description = [node.description, progress].filter(Boolean).join(' · ') || undefined;
 				item.tooltip = node.tooltip;
 				item.iconPath = new vscode.ThemeIcon(node.icon);
 				item.contextValue = node.contextValue ?? 'betterdiff.comparison';
-				return item;
-			}
-			case 'group': {
-				const item = new vscode.TreeItem(node.label, Collapsed);
-				item.id = node.id;
-				item.iconPath = new vscode.ThemeIcon('git-commit');
 				return item;
 			}
 			case 'commit': {
