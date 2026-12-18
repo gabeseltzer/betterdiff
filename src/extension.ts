@@ -319,9 +319,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	// it was opened at, which doesn't have the edit.
 	const afterSave = async ({ uri, rewrite }: Saved) => {
 		const node = opener.shownAs(uri);
-		if (rewrite && node) {
+		if (rewrite) {
 			// don't wait for the watcher on HEAD
 			repos.invalidate();
+		}
+		if (rewrite?.amended) {
+			// the review of the commit goes on: the files the amend didn't change stay viewed
+			await review.carryRewritten(rewrite.amended, rewrite.commit).catch(() => { });
+		}
+		if (rewrite && node) {
 			const { owner } = node;
 			const id = owner.kind === 'commit' ? node.id.replace(`commit:${owner.commit.sha}`, `commit:${rewrite.commit}`) : node.id;
 			const fresh = await current({ id });

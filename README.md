@@ -129,7 +129,8 @@ goes:
 - **A fixup commit right above the commit**: the same commit right after the one it fixes, with
   the commits after it replayed on top.
 - **Amend the commit**: the edit goes into the commit, and the commits after it are replayed on
-  top.
+  top. A commit you were partway through reviewing keeps its viewed files viewed, apart from the
+  ones the amend changed.
 
 Which commit: the one open in the diff. In the diff of a whole branch that is its tip, whichever
 commit a line is from, so there the commit that wrote the lines you changed is offered first

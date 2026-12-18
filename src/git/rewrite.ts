@@ -156,6 +156,8 @@ async function mergeText(git: Git, ours: string, base: string, theirs: string, l
 export interface Rewrite {
 	/** the commit that has the edit: the amended one, or the fixup */
 	commit: string;
+	/** the commit that `commit` is in place of, when it was amended */
+	amended?: string;
 	/** what is checked out now */
 	head: string;
 	/** how many later commits were replayed */
@@ -265,7 +267,7 @@ export async function rewriteCommit(git: Git, edit: Edit, how: How, target = edi
 			}
 		}
 	}
-	return { commit, head: tip, replayed: later.length, branches };
+	return { commit, amended: how === 'amend' ? on.sha : undefined, head: tip, replayed: later.length, branches };
 }
 
 /**

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Git, gitRunner } from '../../git/exec';
 import { changedFiles, commitComparison, commitsBetween } from '../../git/model';
+import { rewriteCommit } from '../../git/rewrite';
 import { blameLines, deletedLines, fingerprints, patchIdOf, patchIdsOf, patchText, pathsOf, sinceReviewed } from '../../review/state';
 import { type CommitNode, childrenOf } from '../../views/nodes';
 import { graphRows } from '../../views/graph';
@@ -122,6 +123,60 @@ suite('review', function () {
 		({ s, commit, viewed } = await commitFiles());
 		assert.deepEqual(viewed, ['a.ts']);
 		assert.ok(s.reviewed.has(commit.sha) && !s.amended.has(commit.sha));
+	});
+
+	test('a commit amended while it is being reviewed keeps viewed the files the amend left as they were', async () => {
+		const { repo, c, context, review } = setup();
+		const commitFiles = async () => {
+			const s = await state(context);
+			const commit = s.commits.at(-1)!;
+			const node: CommitNode = { kind: 'commit', id: commit.sha, git: context().git, root: repo.dir, commit, cmp: commitComparison(commit) };
+			const files = (await childrenOf(node, LIST)).filter((n) => n.kind === 'file');
+			return { s, commit, files, viewed: [...await review.viewedIn(node)].sort() };
+		};
+		const view = async (path: string) => review.setViewed((await commitFiles()).files.find((f) => f.change.path === path)!, true);
+		const branchViewed = async () => [...await review.viewedIn(await branchFiles(context))].sort();
+
+		// partway through c: a.ts is viewed, c.ts is edited and saved into the commit
+		await view('a.ts');
+		const done = await rewriteCommit(context().git, { rev: c, file: 'c.ts', text: lines('c', 'and more') }, 'amend');
+		repo.git('status');
+		assert.equal(done?.amended, c);
+		await review.carryRewritten(c, done.commit);
+		let { s, commit, viewed } = await commitFiles();
+		assert.equal(commit.sha, done.commit);
+		assert.deepEqual(viewed, ['a.ts'], 'a.ts is as it was viewed; c.ts was never viewed');
+		assert.ok(!s.reviewed.has(commit.sha) && !s.amended.has(commit.sha));
+
+		// the file that is edited is the one to look at again
+		await review.setReviewed(commit.sha, false);
+		await view('c.ts');
+		const again = await rewriteCommit(context().git, { rev: commit.sha, file: 'c.ts', text: lines('c', 'and more still') }, 'amend');
+		repo.git('status');
+		await review.carryRewritten(commit.sha, again!.commit);
+		assert.deepEqual((await commitFiles()).viewed, []);
+
+		// an older commit: the ones replayed after it stay as they were, and so does the branch's file
+		await review.setReviewed((await state(context)).commits[1].sha, true);
+		await view('c.ts');
+		assert.deepEqual(await branchViewed(), ['b.ts', 'c.ts']);
+		const first = (await state(context)).commits[0].sha;
+		const older = await rewriteCommit(context().git, { rev: first, file: 'a.ts', text: lines('one', 'two', 'three', 'four', 'five') }, 'amend');
+		repo.git('status');
+		await review.carryRewritten(first, older!.commit);
+		({ s, viewed } = await commitFiles());
+		assert.deepEqual(viewed, ['c.ts']);
+		assert.deepEqual(s.commits.map((k) => s.reviewed.has(k.sha)), [false, true, false]);
+		assert.deepEqual(await branchViewed(), ['b.ts', 'c.ts']);
+
+		// an amend that leaves only viewed files in the commit: it is reviewed
+		const was = (await commitFiles()).commit.sha;
+		repo.git('checkout', '-q', 'HEAD~1', '--', 'a.ts');
+		repo.git('commit', '-q', '--amend', '--no-edit');
+		await review.carryRewritten(was, repo.git('rev-parse', 'HEAD'));
+		({ s, commit, viewed } = await commitFiles());
+		assert.deepEqual(viewed, ['c.ts']);
+		assert.ok(s.reviewed.has(commit.sha));
 	});
 
 	test('a file stays viewed until what it shows changes', async () => {

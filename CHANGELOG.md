@@ -1,5 +1,14 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- Saving an edit into a commit you are partway through reviewing (**Amend the commit**) keeps the
+  files you had marked viewed in it viewed: only the files the amend changed are unticked. Before,
+  this held only for a commit that was reviewed in full.
+
 ## 0.1.9
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a

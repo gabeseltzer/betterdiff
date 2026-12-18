@@ -104,6 +104,50 @@ export class ReviewController {
 		}
 	}
 
+	/**
+	 * A commit that was amended from here (`was`, as `now`: an edit saved into it) while it was
+	 * being reviewed keeps viewed the files the amend left as they were: the review goes on where
+	 * it was, with only what the amend changed to look at again. With that all its files viewed, it
+	 * is reviewed. One that was reviewed already is `carryAmended`'s.
+	 */
+	async carryRewritten(was: string, now: string): Promise<void> {
+		const at = await this.current();
+		const commit = at?.state.commits.find((c) => c.sha === now);
+		const id = at?.state.patchIds.get(now);
+		if (!at || !commit || !id) {
+			return;
+		}
+		// an amend keeps the commit's parents
+		const oldId = await patchId(at.git, { sha: was, parents: commit.parents });
+		const data = this.store.data(at.root, at.key);
+		const seen = data.viewed[`commit:${oldId}`];
+		if (oldId === id || !seen || data.reviewed[oldId]) {
+			return;
+		}
+		const [since, paths] = await Promise.all([sinceReviewed(at.git, was, commit), pathsOf(at.git, [commit]).then((all) => all.get(now) ?? [])]);
+		if (!since) {
+			return;
+		}
+		const changed = new Set([...since.files.flatMap((f) => [f.path, ...(f.oldPath ? [f.oldPath] : [])]), ...since.conflicts]);
+		const kept = paths.filter((p) => !changed.has(p) && seen[p] !== undefined);
+		const carry = await this.carrying([now], kept, true);
+		// another commit of the branch that changes the same has the same files viewed: they stay its
+		const gone = ![...at.state.patchIds.values()].includes(oldId);
+		await this.store.update(at.root, at.key, (data) => {
+			const theirs = data.viewed[`commit:${id}`] ??= {};
+			for (const p of kept) {
+				theirs[p] = COMMIT_FILE;
+			}
+			if (kept.length === paths.length && paths.length > 0) {
+				data.reviewed[id] = { subject: commit.subject, sha: now };
+			}
+			if (gone) {
+				delete data.viewed[`commit:${oldId}`];
+			}
+			carry(data);
+		});
+	}
+
 	/** Starts the branch comparison at `sha`: it and everything below it leave the comparison. */
 	async setBase(sha: string, alsoReview = false): Promise<void> {
 		const at = await this.current();
