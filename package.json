@@ -2,7 +2,7 @@
 	"name": "betterdiff",
 	"displayName": "Better Diff",
 	"description": "Two sidebars for stacked branches: one to see what each branch changes, what isn't pushed and what a rebase did, and one to review a branch commit by commit or file by file. Diffs open one file at a time, side by side, with moved code dimmed.",
-	"version": "0.1.11",
+	"version": "0.1.12",
 	"publisher": "gabeseltzer",
 	"author": {
 		"name": "Gabriel Seltzer"
