@@ -1,6 +1,8 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { ContentProvider, SCHEME, emptyUri, revUri } from './content';
+import { seedDemo } from './demo';
+import { ThreeWayDecorator, lineHunks } from './threeWay';
 import { DiffOpener, type ShowOptions, positionOf } from './diffOpener';
 import { EditSaver, type SaveTo, type Saved } from './edit';
 import { type PullRequest, openPullRequests } from './git/github';
@@ -14,7 +16,7 @@ import { MovesService } from './moves/service';
 import { type RepoRoot, Repositories, samePath } from './repo';
 import { ReviewController } from './review/controller';
 import { ReviewDecorator, type ReviewedLine, type ReviewedSides } from './review/decorator';
-import { blameLines, deletedLines, patchText, sinceReviewed } from './review/state';
+import { type SinceReviewed, blameLines, deletedLines, patchText, sinceReviewed } from './review/state';
 import { ReviewStore } from './review/store';
 import { type GitExtension, SelectionFollower } from './scm';
 import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type Direction, type FileNode, type Node, type Settings, childrenOf, stepOf } from './views/nodes';
@@ -82,6 +84,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	const store = new ReviewStore(context.workspaceState, () => reviewChanged(), (root) => repos.home(root));
 	const review = new ReviewController(store, () => rootContext());
 	const reviewDecorator = new ReviewDecorator();
+	const threeWayDecorator = new ThreeWayDecorator();
+	context.subscriptions.push(threeWayDecorator);
 	// the lines of a comparison's file that reviewed commits wrote (right) and deleted (left)
 	const reviewedLines = async (node: FileNode): Promise<ReviewedSides> => {
 		const { change, owner } = node;
@@ -366,9 +370,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		const was = owner.kind === 'commit' ? (await review.current())?.state.amendedFrom.get(owner.commit.sha) : undefined;
 		return owner.kind === 'commit' && was ? sinceReviewed(repos.git(owner.root), was, owner.commit) : undefined;
 	};
+	const changedSince = (node: FileNode, since: SinceReviewed | undefined) => {
+		const paths = [node.change.path, ...(node.change.oldPath ? [node.change.oldPath] : [])];
+		return since !== undefined && (since.files.some((f) => paths.includes(f.path) || (f.oldPath !== undefined && paths.includes(f.oldPath))) || since.conflicts.some((p) => paths.includes(p)));
+	};
 	async function show(node: FileNode, options: ShowOptions = {}): Promise<void> {
 		const since = sinceMode ? await sinceOf(node).catch(() => undefined) : undefined;
-		if (since) {
+		// a file the commit has as it was viewed has nothing to show since: it opens as the commit's
+		if (since && changedSince(node, since)) {
 			const inBase = await entryAt(repos.git(node.owner.root), since.base, node.change.oldPath ?? node.change.path) !== undefined;
 			await opener.showSince(node, since.base, inBase, options);
 		} else {
@@ -406,14 +415,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		const [viewed, state] = node ? await Promise.all([
 			ticked ? review.viewedIn(ticked.owner).catch(() => new Set<string>()) : undefined, review.current().then((at) => at?.state, () => undefined),
 		]) : [];
+		const changed = node?.owner.kind === 'commit' && state?.amended.has(node.owner.commit.sha) === true;
+		// the file itself is another than it was viewed as, not only its commit
+		const fileChanged = node && changed ? changedSince(node, await sinceOf(node).catch(() => undefined)) : false;
 		if (turn !== updating) {
 			return; // a newer one is on its way
 		}
-		const changed = node?.owner.kind === 'commit' && state?.amended.has(node.owner.commit.sha) === true;
 		setContext('betterdiff.activeReviewable', ticked !== undefined);
 		setContext('betterdiff.activeViewed', ticked !== undefined && viewed?.has(ticked.change.path) === true);
 		setContext('betterdiff.activeChanged', changed);
-		setContext('betterdiff.sinceViewed', sinceMode && changed);
+		setContext('betterdiff.activeFileChanged', fileChanged);
+		setContext('betterdiff.sinceViewed', sinceMode && fileChanged);
 		if (!node) {
 			position.hide();
 			return;
@@ -834,6 +846,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		vscode.commands.registerCommand('betterdiff.review.unmarkViewed', () => markViewed(false, false)),
 		vscode.commands.registerCommand('betterdiff.review.sinceViewed', () => setSinceMode(true)),
 		vscode.commands.registerCommand('betterdiff.review.wholeCommit', () => setSinceMode(false)),
+		vscode.commands.registerCommand('betterdiff.review.threeWay', async () => {
+			const node = (await current(opener.active()))?.node;
+			const since = node?.kind === 'file' ? await sinceOf(node).catch(() => undefined) : undefined;
+			if (node?.kind !== 'file' || !since) {
+				return void vscode.window.showInformationMessage('The diff in front is not of a commit that changed since it was viewed.');
+			}
+			if (node.change.binary) {
+				return void vscode.window.showInformationMessage(`${node.change.path} is not a text file.`);
+			}
+			if (!changedSince(node, since)) {
+				return void vscode.window.showInformationMessage(`${node.change.path} is as it was when its commit was viewed.`);
+			}
+			const inBase = await entryAt(repos.git(node.owner.root), since.base, node.change.oldPath ?? node.change.path) !== undefined;
+			const { viewed, now } = await opener.threeWay(node, since.base, inBase);
+			// what changed since, marked as a diff marks it: the merge editor only frames it
+			const { change, owner } = node;
+			const hunks = inBase && change.status !== 'D' ? await lineHunks(repos.git(owner.root), `${since.base}:${change.oldPath ?? change.path}`, `${owner.cmp.head}:${change.path}`) : [];
+			await threeWayDecorator.register(viewed, now, hunks);
+		}),
 		// one command per title: the menu shows the one `betterdiff.rebase.start` is set to
 		vscode.commands.registerCommand('betterdiff.rebase.beforeCommit', rebase),
 		vscode.commands.registerCommand('betterdiff.rebase.atCommit', rebase),
@@ -899,6 +930,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	);
 
 	await repos.discover();
+	// a repository of scripts/demo-repo.mjs has its commits viewed as they were before its rebase
+	if (context.extensionMode === vscode.ExtensionMode.Development && process.env.BETTERDIFF_DEMO && repos.active) {
+		await seedDemo(repos.active, repos.git(repos.active), store, context.workspaceState).then((seeded) => {
+			if (seeded) {
+				void vscode.commands.executeCommand('betterdiff.review.focus');
+			}
+		}, () => { });
+	}
 	followSourceControl(context, repos);
 	return { views: providers, graph, reviewView, opener, decorator, review, saver, languages, reviewDecorator, repositories: repos, refresh: () => repos.discover() };
 }

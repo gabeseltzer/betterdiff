@@ -208,6 +208,34 @@ export class DiffOpener implements vscode.Disposable {
 		return true;
 	}
 
+	/**
+	 * Experimental: a file of a commit that changed since it was viewed, as three columns in the
+	 * workbench's merge editor: the commit's parent, the commit as it was viewed (`base`: carried onto
+	 * this one's parent; without the file there, `inBase` is false), and the commit as it is. The
+	 * merge editor diffs each side against its base, so the commit as viewed is the base and, a
+	 * second time, the result in the middle (read-only: nothing is merged).
+	 */
+	async threeWay(node: FileNode, base: string, inBase: boolean): Promise<{ viewed: vscode.Uri; now: vscode.Uri }> {
+		const { change, owner } = node;
+		const { root, cmp } = owner;
+		const before = change.oldPath ?? change.path;
+		const added = change.status === 'A' || change.status === '?';
+		const viewed = (vs: string) => inBase ? revUri(root, base, before, vs) : emptyUri(root, before, vs);
+		const now = change.status === 'D' ? emptyUri(root, change.path, 'three-way-now') : revUri(root, cmp.head, change.path, 'three-way');
+		// another document than the base: one model in both roles is not something the merge editor expects
+		const output = viewed('three-way-viewed');
+		await vscode.commands.executeCommand('_open.mergeEditor', {
+			base: viewed('three-way'),
+			input1: { uri: added ? emptyUri(root, before, 'three-way') : revUri(root, cmp.base, before, 'three-way'), title: 'Parent', description: short(cmp.base) },
+			input2: { uri: now, title: 'Now', description: short(cmp.head) },
+			output,
+		});
+		// parent | as viewed | now. It is the user's own layout preference that this sets: the merge
+		// editor has no layout of its own per tab.
+		await vscode.commands.executeCommand('merge.columnLayout');
+		return { viewed: output, now };
+	}
+
 	// A side that is the file on disk shows whatever the file is: once it is saved or read again
 	// from disk as another text (an edit, a checkout), the diff would no longer be of the commit.
 	private fileChanged(document: vscode.TextDocument): void {

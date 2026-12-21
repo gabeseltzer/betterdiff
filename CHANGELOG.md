@@ -1,5 +1,30 @@
 # Change Log
 
+## 0.1.13
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+- **Experimental: parent, as viewed and now in three columns.** For a file of a commit that
+  changed since you viewed it, a button on the diff's title bar (three columns; **Show Parent, As
+  Viewed and Now in Three Columns**, `betterdiff.review.threeWay`) opens the file in VS Code's
+  merge editor: the commit's parent on the left, the commit as you viewed it in the middle, the
+  commit as it is on the right. The lines the amend took out are red in the middle and the ones
+  it put in green on the right. Nothing is merged and nothing can be saved. What is the merge
+  editor's own stays: the middle is titled "Result", it frames changes as conflicts with boxes to
+  accept them, and it asks before closing (its **Do not ask me again** ends that). It also sets
+  the merge editor to its columns layout, which is one preference for all merges: **Mixed Layout**
+  in its `...` menu puts it back.
+- **Show Only What Changed Since Viewed** and the new button are there only for a file that
+  itself changed since its commit was viewed. With the mode on, a file the amend left as it was
+  opens as the commit's diff, not as an empty one.
+- A commit that changed since it was viewed says `changed`, not `1 file changed`: the number of
+  files to view again is in the tooltip.
+- For working on the extension: the launch target **Run Extension (demo: commits amended after
+  they were viewed)** makes a small repository (`scripts/demo-repo.mjs`) whose branch was
+  rebased and amended after its commits were viewed, and opens it. `docs/THREE-PANE-DIFF.md` has
+  what was found out about a three-pane diff in VS Code.
+
 ## 0.1.12
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a

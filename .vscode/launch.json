@@ -29,6 +29,26 @@
 			"preLaunchTask": "npm: watch"
 		},
 		{
+			// scripts/demo-repo.mjs makes the repository anew each time: a branch whose commits were
+			// viewed, then rebased onto a master that moved on, with two of them amended
+			"name": "Run Extension (demo: commits amended after they were viewed)",
+			"type": "extensionHost",
+			"request": "launch",
+			"runtimeExecutable": "${execPath}",
+			"args": [
+				"${workspaceFolder}/.vscode-test/demo-repo",
+				"--extensionDevelopmentPath=${workspaceFolder}",
+				"--disable-workspace-trust"
+			],
+			"env": {
+				"BETTERDIFF_DEMO": "1"
+			},
+			"outFiles": [
+				"${workspaceFolder}/out/**/*.js"
+			],
+			"preLaunchTask": "demo: watch and make the repository"
+		},
+		{
 			"name": "Debug Unit Tests",
 			"type": "node",
 			"request": "launch",

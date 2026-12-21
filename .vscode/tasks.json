@@ -24,6 +24,26 @@
 			"group": "build"
 		},
 		{
+			"label": "demo: make the repository",
+			"type": "process",
+			"command": "node",
+			"args": [
+				"${workspaceFolder}/scripts/demo-repo.mjs"
+			],
+			"problemMatcher": [],
+			"presentation": {
+				"reveal": "silent"
+			}
+		},
+		{
+			"label": "demo: watch and make the repository",
+			"dependsOn": [
+				"npm: watch",
+				"demo: make the repository"
+			],
+			"problemMatcher": []
+		},
+		{
 			"type": "npm",
 			"script": "test:unit",
 			"problemMatcher": [],

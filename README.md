@@ -112,7 +112,7 @@ as viewed, one by one, in the Review view or in the diff itself.
   viewed file the button unmarks it. The tab says where you are (`queue.ts · 2 of 3 · Branch
   changes`), and the status bar how far the review is (`file 2 of 3 · 1 of 3 commits viewed`).
 - **A commit that changed since you viewed it** (it was amended) has a dash in its box and a
-  button, `1 file changed`. The files the amend left as you viewed them stay viewed; only the
+  button, `changed`. The files the amend left as you viewed them stay viewed; only the
   ones it changed are to be looked at again. The button opens what the amend changed, file by
   file in one multi-file diff editor: the commit as it was viewed (carried onto the commit's
   parent, so a rebase in between is left out) beside the commit as it is, while the old commit is

@@ -12,3 +12,4 @@ out/test/**
 eslint.config.mjs
 tsconfig.json
 *.vsix
+scripts/**

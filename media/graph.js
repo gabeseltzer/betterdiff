@@ -168,8 +168,8 @@
 		div.append(el('span', 'subject', row.subject), el('span', 'desc', row.description ?? ''));
 		if (REVIEW && review?.amended) {
 			// a button: it opens what changed
-			const changed = el('button', 'chip changed', review.partial ? `${count(review.left, 'file', 'files')} changed` : 'changed');
-			changed.title = 'This commit changed since you viewed it: show what changed';
+			const changed = el('button', 'chip changed', 'changed');
+			changed.title = `This commit changed since you viewed it${review.partial ? ` (${count(review.left, 'file', 'files')} to view again)` : ''}: show what changed`;
 			div.append(changed);
 		}
 		if (!REVIEW && row.badges.length) {

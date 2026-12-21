@@ -336,6 +336,15 @@
 				"icon": "$(git-commit)"
 			},
 			{
+				"command": "betterdiff.review.threeWay",
+				"title": "Show Parent, As Viewed and Now in Three Columns (Experimental)",
+				"category": "Better Diff",
+				"icon": {
+					"light": "media/three-columns-light.svg",
+					"dark": "media/three-columns-dark.svg"
+				}
+			},
+			{
 				"command": "betterdiff.review.setStart",
 				"title": "Review From… (Set Review Start)",
 				"category": "Better Diff",
@@ -469,11 +478,15 @@
 				},
 				{
 					"command": "betterdiff.review.sinceViewed",
-					"when": "betterdiff.diffActive && betterdiff.activeChanged && !betterdiff.sinceViewed"
+					"when": "betterdiff.diffActive && betterdiff.activeFileChanged && !betterdiff.sinceViewed"
 				},
 				{
 					"command": "betterdiff.review.wholeCommit",
 					"when": "betterdiff.diffActive && betterdiff.sinceViewed"
+				},
+				{
+					"command": "betterdiff.review.threeWay",
+					"when": "betterdiff.diffActive && betterdiff.activeFileChanged"
 				}
 			],
 			"view/title": [
@@ -725,13 +738,18 @@
 				},
 				{
 					"command": "betterdiff.review.sinceViewed",
-					"when": "betterdiff.diffActive && betterdiff.activeChanged && !betterdiff.sinceViewed",
+					"when": "betterdiff.diffActive && betterdiff.activeFileChanged && !betterdiff.sinceViewed",
 					"group": "navigation@-23"
 				},
 				{
 					"command": "betterdiff.review.wholeCommit",
 					"when": "betterdiff.diffActive && betterdiff.sinceViewed",
 					"group": "navigation@-23"
+				},
+				{
+					"command": "betterdiff.review.threeWay",
+					"when": "betterdiff.diffActive && betterdiff.activeFileChanged",
+					"group": "navigation@-22"
 				},
 				{
 					"command": "betterdiff.review.viewedNext",
