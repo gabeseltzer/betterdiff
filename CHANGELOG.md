@@ -1,5 +1,51 @@
 # Change Log
 
+## Unreleased
+
+> AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a
+> human.
+
+The sidebar is two: **Stack** and **Review**, each with its own icon in the activity bar.
+
+- **Review** (new) is one view for the review of the branch checked out. A header names the
+  branch and its pull request, says where the review starts and ends (**From**, **To**: click
+  either to change it) and how far it is (`6 of 12 files · 1 of 4 commits`), and has
+  **Continue**, which opens the first file not viewed yet. Under it is one list, **Commits**
+  (in the order the commits are walked, numbered) or **Files**, and **Hide viewed** for either.
+  The icon counts the files left to view.
+- **Stack** has the Stack view, **This Branch** (was Changes) and the Commits graph. This Branch
+  lists **All changes**, **Not pushed**, **Rebase check** and **Uncommitted**, with nothing to
+  tick. All changes is always the whole branch: the review start no longer shortens it. The
+  graph is collapsed at first and has no checkboxes.
+- The review start is no longer a line across the graph with arrows. It is **From** in the
+  Review view's header (and the command **Set Review Start…**): the branch below, the merge
+  base, past the viewed commits, or after any commit. The commits before it are one row,
+  **Before the review start**, with **Include**.
+- Gone: the Changes view's `Only files of … · Show all` row and its setting
+  `betterdiff.review.scopeFiles` (Commits and Files replace it), and the command **Show All
+  Files (Stop Following the Open Commit)**.
+- In a diff, the check on the title bar and `Alt+V` are there only for what the Review view
+  lists (and for the Stack view's other branches). **Mark File Viewed and Open Next** stops at the
+  review's last file instead of going on into the branch above.
+- **Next Commit** with no diff open starts at the review's first commit that isn't viewed when
+  the Review view is in sight; **Previous Commit** then says there is none. Both buttons moved
+  from the Commits view's title bar to the Review view's. The status bar item opens the Review
+  view.
+- With the Review view in sight, **Next Commit** and **Previous Commit** end at the review's
+  last and first commit instead of going on through the stack.
+- On the base branch itself, This Branch lists **Not pushed** and not a second, identical **All
+  changes**.
+- `· with uncommitted` is said only when something isn't committed.
+- The Review view lists the commits newest at the top, as `git log` does; the setting
+  `betterdiff.review.order` (`oldestFirst`) turns it round. The numbers stay the order of the walk.
+- **From** and **To** in the header each open a list. From says, for every start, what would
+  then be reviewed and how many commits; To picks the working tree or the last commit (new
+  command `betterdiff.review.setEnd`).
+- Diffs that were open when the window is reloaded open again (the extension now starts for
+  them), and are walked and ticked from as before.
+- New commands: **Continue Review** (`betterdiff.review.continue`), **Set Review Start…**
+  (`betterdiff.review.setStart`).
+
 ## 0.1.11
 
 > AI disclaimer: this entry was written by an AI assistant (Claude) and has not been reviewed by a

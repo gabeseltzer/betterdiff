@@ -1,4 +1,4 @@
-// The Commits view's graph as its webview (media/graph.js) draws it. No vscode import.
+// The stack's commits as the webview of the Commits and Review views (media/graph.js) draws it. No vscode import.
 import { type LaneColor, type LaneRow, layoutLanes } from '../lanes';
 import { ago } from './nodes';
 import type { CommitGraph, GraphRow } from './roots';
@@ -17,10 +17,8 @@ export interface BadgeModel {
 	remote?: boolean;
 }
 
-/** The review start as the webview draws it: a line above the row `beforeId`. */
+/** The review start as the Review view's webview needs it: for the row of the commits before it. */
 export interface DividerModel {
-	beforeId?: string;
-	label: string;
 	detail: string;
 	set: boolean;
 	/** the start can be put back at the branch below in the stack */
@@ -33,7 +31,7 @@ export interface DividerModel {
 export function dividerModel(graph: CommitGraph): DividerModel | undefined {
 	const { divider } = graph;
 	return divider && {
-		beforeId: graph.rows.find((r) => r.sha === divider.before)?.node.id, label: divider.label, detail: divider.detail, set: divider.set,
+		detail: divider.detail, set: divider.set,
 		stacked: divider.below !== undefined, fold: divider.fold, up: divider.up, down: divider.down,
 	};
 }

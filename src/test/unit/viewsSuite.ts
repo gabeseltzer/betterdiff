@@ -6,7 +6,7 @@ import { annotationAt, lineSpan, movedLineCount } from '../../moves/annotate';
 import { MovesService } from '../../moves/service';
 import { type ComparisonNode, type FileNode, type Node, type Settings, childrenOf, firstFile, locate, nextFile, nextStep } from '../../views/nodes';
 import { type RowModel, graphRows } from '../../views/graph';
-import { type RootContext, branchRoots, commitGraph, commitRoots, stackRoots } from '../../views/roots';
+import { type RootContext, branchRoots, commitGraph, commitRoots, stackRoots, thisBranchRoots } from '../../views/roots';
 import { lines, stackedRepo } from '../repo';
 
 const TREE: Settings = { layout: 'tree', commitsOrder: 'oldestFirst', includeWorkingTree: false };
@@ -35,7 +35,7 @@ export function viewsSuite(part: number): void {
 			return seen;
 		};
 
-		test(1)('a refresh of the three views asks git a handful of things, not one per ref', async () => {
+		test(1)('a refresh of the views asks git a handful of things, not one per ref', async () => {
 			const plain = gitRunner(repo.dir);
 			const runs: string[] = [];
 			const git = memoized({ cwd: plain.cwd, run: (args, ok, options) => (runs.push(args.filter((arg) => !arg.startsWith('-') && !arg.includes('=')).slice(0, 1).join()), plain.run(args, ok, options)) });
@@ -67,6 +67,23 @@ export function viewsSuite(part: number): void {
 				assert.deepEqual((await childrenOf(upstream, { ...TREE, layout: 'list' })).map(label), ['src/one.ts']);
 			} finally {
 				repo.git('checkout', '-q', 'feature-3');
+			}
+		});
+
+		test(1)('This Branch: all the branch changed since the branch below, whatever the review starts at, then the checks', async () => {
+			const roots = await thisBranchRoots(context(TREE)) as ComparisonNode[];
+			assert.deepEqual(roots.map(label), ['All changes', 'feature-3 is not on the remote']);
+			assert.deepEqual([roots[0].id, roots[0].description], ['branch/all', 'vs feature-2']);
+			await childrenOf(roots[0], TREE);
+			assert.deepEqual(roots[0].files!.map((f) => f.change.path), ['src/deep/nested/three.ts']);
+			repo.write({ 'src/wip.ts': lines('// not committed') });
+			try {
+				const onDisk = { ...TREE, includeWorkingTree: true };
+				const withWip = await thisBranchRoots(context(onDisk)) as ComparisonNode[];
+				assert.deepEqual(withWip.map(label), ['All changes', 'feature-3 is not on the remote', 'Uncommitted']);
+				assert.equal(withWip[0].description, 'vs feature-2 · with uncommitted');
+			} finally {
+				repo.write({ 'src/wip.ts': null });
 			}
 		});
 
@@ -171,8 +188,8 @@ export function viewsSuite(part: number): void {
 
 		test(2)('Stack: each branch against the one below, top first, from history', async () => {
 			const roots = await stackRoots(context(TREE)) as ComparisonNode[];
-			// the branch checked out is the Changes view's: here it is a row, and no more
-			assert.deepEqual(roots.map((r) => [r.label, r.description, r.leaf === true]), [['feature-3', 'shown in Changes', true], ['feature-2', undefined, false], ['feature-1', undefined, false]]);
+			// the branch checked out is the This Branch view's: here it is a row, and no more
+			assert.deepEqual(roots.map((r) => [r.label, r.description, r.leaf === true]), [['feature-3', 'checked out', true], ['feature-2', undefined, false], ['feature-1', undefined, false]]);
 			const [top, middle, bottom] = roots;
 			const children = await childrenOf(middle, TREE);
 			// its files, and not its commits: those are the graph's
@@ -193,7 +210,7 @@ export function viewsSuite(part: number): void {
 			repo.git('checkout', '-q', 'feature-3');
 			try {
 				const roots = await stackRoots(context(TREE, [pr(1, 'feature-1', 'master'), pr(2, 'feature-2', 'feature-1'), pr(3, 'feature-3', 'feature-2')])) as ComparisonNode[];
-				assert.deepEqual(roots.map((r) => `${r.label} ${r.description}`), ['feature-3 #3 · shown in Changes', 'feature-2 #2 · draft · needs restack', 'feature-1 #1']);
+				assert.deepEqual(roots.map((r) => `${r.label} ${r.description}`), ['feature-3 #3 · checked out', 'feature-2 #2 · draft · needs restack', 'feature-1 #1']);
 				// the context menu: Checkout Branch on every layer but the one we're on
 				assert.deepEqual(roots.map((r) => r.contextValue), ['betterdiff.layer.current.pr', 'betterdiff.layer.pr', 'betterdiff.layer.pr']);
 				assert.deepEqual(roots.map((r) => r.branch), ['feature-3', 'feature-2', 'feature-1']);

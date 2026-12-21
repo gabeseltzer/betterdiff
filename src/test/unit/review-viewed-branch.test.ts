@@ -83,7 +83,7 @@ suite('review: viewed in the branch', function () {
 		await review.setViewed(await layer('feature', 'c.ts'), true);
 		assert.deepEqual(await reviewed(), [a, c].sort());
 
-		// the checked-out branch: the Branch view's comparison (upper ↔ feature) follows
+		// the checked-out branch: the review's list by file (upper ↔ feature) follows
 		await review.setViewed(await layer('upper', 'a.ts'), true);
 		assert.deepEqual(await inCommit(d), ['a.ts']);
 		assert.deepEqual([...await review.viewedIn(await branchFiles(context))], ['a.ts']);
@@ -131,7 +131,7 @@ suite('review: viewed in the branch', function () {
 		await review.setReviewed(d, false);
 		assert.deepEqual([await inLayer('upper'), await inBranch(), await inLayer('feature')], [[], [], ['b.ts']]);
 
-		// a file of the Branch view's comparison (upper ↔ feature), through the commits it marks
+		// a file of the review's list by file (upper ↔ feature), through the commits it marks
 		await review.setViewed(await branchFile('d.ts'), true);
 		assert.deepEqual(await inLayer('upper'), ['d.ts']);
 		await review.setViewed(await branchFile('d.ts'), false);

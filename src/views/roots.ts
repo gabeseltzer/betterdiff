@@ -1,7 +1,7 @@
-// The top-level nodes of the three views. No vscode import.
+// The top-level nodes of the views. No vscode import.
 import type { Git } from '../git/exec';
 import type { PullRequest } from '../git/github';
-import { WORKING_TREE, aheadBehind, baseBranch, branchRef, commitComparison, commitsBetween, currentBranch, graphLog, localStackParents, mergeBase, replayedTree, resolve, short, upstreamOf } from '../git/model';
+import { WORKING_TREE, aheadBehind, baseBranch, branchRef, commitComparison, commitsBetween, currentBranch, graphLog, isDirty, localStackParents, mergeBase, replayedTree, resolve, short, upstreamOf } from '../git/model';
 import { LANE_COLORS, type LaneColor } from '../lanes';
 import { type ReviewState, type StackedBase, pathsOf, reviewState, viewedCount } from '../review/state';
 import type { ReviewData } from '../review/store';
@@ -86,15 +86,21 @@ const NO_BASE = (view: string) => [message(`${view}/no-base`, 'No base branch fo
 	description: 'set one', icon: 'warning', command: { command: 'betterdiff.setBaseBranch', title: 'Set Base Branch…' },
 })];
 
-/** Branch view: the branch against its merge base with the base branch, and against its upstream. */
-export async function branchRoots(ctx: RootContext): Promise<Node[]> {
+/**
+ * The checked-out branch as three questions: what the review is of (the branch since the review
+ * start: the Review view lists it by file), what isn't pushed, and what a rebase or merge changed.
+ * `only`: just the first of them (the Review view's), or just the rest (the This Branch view's);
+ * a branch with no base says so either way.
+ */
+export async function branchRoots(ctx: RootContext, only?: 'review' | 'checks'): Promise<Node[]> {
 	const { git, root } = ctx;
 	const head = await headOf(ctx);
 	if (!head) {
 		return NO_COMMITS('branch');
 	}
 	const nodes: Node[] = [];
-	const uncommitted = head.head === WORKING_TREE ? ' · with uncommitted' : '';
+	// said only when there is something that isn't committed
+	const uncommitted = head.head === WORKING_TREE && await isDirty(git) ? ' · with uncommitted' : '';
 
 	const base = await baseBranch(git, ctx.baseBranch);
 	const fork = base && await mergeBase(git, base, head.sha);
@@ -102,39 +108,33 @@ export async function branchRoots(ctx: RootContext): Promise<Node[]> {
 		nodes.push(...NO_BASE('branch'));
 	} else if (!fork) {
 		nodes.push(message('branch/unrelated', `No common ancestor with ${base}`, { icon: 'warning' }));
-	} else {
+	} else if (only !== 'checks') {
 		const review = (await reviewOf(ctx, head, base, fork))?.state;
 		const from = review?.base;
 		const below = review?.stackedOn;
 		// Each comparison is named for what it is looked at for; what it compares comes after.
-		const common = { kind: 'comparison' as const, id: 'branch/base', git, root, icon: 'git-merge', expanded: true, scope: true, label: 'Branch changes', progress: true };
+		const common = { kind: 'comparison' as const, id: 'branch/base', git, root, icon: 'git-merge', scope: true, label: 'Branch changes' };
 		nodes.push(from && below ? {
 			...common,
 			description: `vs ${below}${uncommitted}`,
 			tooltip: `Everything ${head.name} changed since it forked from ${below}, the branch below it in the stack (at ${short(from.sha)}).\nThe ${review.folded.size === 1 ? 'commit' : `${review.folded.size} commits`} of the stack below, since ${base}, are left out: Reset Review Start to Merge Base brings them in.`,
-			contextValue: 'betterdiff.comparison.reviewStart',
 			cmp: { base: from.sha, head: head.head, baseLabel: `${below} @ ${short(from.sha)}`, headLabel: head.headLabel },
 		} : from ? {
 			...common,
 			description: `since ${short(from.sha)}${uncommitted}`,
 			tooltip: `What ${head.name} changed since the review start (${short(from.sha)} ${from.subject}).\nThe ${review.folded.size === 1 ? 'commit' : `${review.folded.size} commits`} up to it since ${base} are left out.`,
-			contextValue: review.below ? 'betterdiff.comparison.reviewStart.stacked' : 'betterdiff.comparison.reviewStart',
-			// said as the first row under it, where it can be undone
-			notes: [message('branch/base/start', `Review starts after ${short(from.sha)} ${from.subject}`, {
-				description: 'Reset', icon: 'milestone',
-				command: review.below ? { command: 'betterdiff.review.startAtBranchBelow', title: 'Reset Review Start to the Branch Below' } : { command: 'betterdiff.review.resetStart', title: 'Reset Review Start to Merge Base' },
-			})],
 			cmp: { base: from.sha, head: head.head, baseLabel: `review start ${short(from.sha)}`, headLabel: head.headLabel },
 		} : {
 			...common,
 			description: `vs ${base}${uncommitted}`,
 			tooltip: `Everything ${head.name} changed since it forked from ${base} (at ${short(fork)})`,
-			// what the context menu offers: back to the branch below, when the start was moved off it
-			contextValue: review?.below ? 'betterdiff.comparison.stacked' : undefined,
 			cmp: { base: fork, head: head.head, baseLabel: `${base} @ ${short(fork)}`, headLabel: head.headLabel },
 		});
 	}
 
+	if (only === 'review') {
+		return nodes;
+	}
 	const upstream = head.branch && await upstreamOf(git, head.branch);
 	const upstreamSha = upstream && await resolve(git, upstream);
 	if (!upstream || !upstreamSha) {
@@ -182,6 +182,42 @@ export async function branchRoots(ctx: RootContext): Promise<Node[]> {
 	return nodes;
 }
 
+/**
+ * This Branch view: everything the branch changed (since the branch below it in the stack, or the
+ * base branch: where the review starts until it is moved), then what isn't pushed, what a rebase changed, and what
+ * isn't committed. Nothing here is ticked off: that is the Review view's.
+ */
+export async function thisBranchRoots(ctx: RootContext): Promise<Node[]> {
+	const { git, root } = ctx;
+	const checks = await branchRoots(ctx, 'checks');
+	const head = await headOf(ctx);
+	if (!head) {
+		return checks; // no commits yet
+	}
+	const base = await baseBranch(git, ctx.baseBranch);
+	const fork = base && await mergeBase(git, base, head.sha);
+	const uncommitted = await uncommittedNode(git, root, head.sha, head.branch ?? short(head.sha), 'branch');
+	const dirty = uncommitted ? [{ ...uncommitted, label: 'Uncommitted', scope: true }] : [];
+	if (!base || !fork) {
+		// no base branch, or no common ancestor: said as it is. What isn't committed needs neither.
+		return [...checks, ...dirty];
+	}
+	// as the review has it: a branch below that this one isn't on (it wasn't restacked) is not where it starts
+	const stacked = await stackedBase(ctx, head, base, fork);
+	const below = stacked && (await commitsBetween(git, fork, head.sha)).some((c) => c.sha === stacked.sha) ? stacked : undefined;
+	const from = below?.sha ?? fork;
+	const against = below?.parent ?? base;
+	const all: ComparisonNode = {
+		kind: 'comparison', id: 'branch/all', git, root, icon: 'git-merge', scope: true, label: 'All changes',
+		description: `vs ${against}${head.head === WORKING_TREE && uncommitted ? ' · with uncommitted' : ''}`,
+		tooltip: `Everything ${head.name} changed since it forked from ${against} (at ${short(from)})`,
+		cmp: { base: from, head: head.head, baseLabel: `${against} @ ${short(from)}`, headLabel: head.headLabel },
+	};
+	// on the base branch itself the two are one list: what isn't pushed says more (how many to push and to pull)
+	const same = checks.some((n) => n.kind === 'comparison' && n.id === 'branch/upstream' && n.cmp.base === from);
+	return [...(same ? [] : [all]), ...checks, ...dirty];
+}
+
 /** origin/master is the branch pull requests call master. */
 async function trunkName(git: Git, trunkRef: string): Promise<string> {
 	return await resolve(git, `refs/remotes/${trunkRef}`) ? trunkRef.slice(trunkRef.indexOf('/') + 1) : trunkRef;
@@ -212,6 +248,8 @@ export interface ReviewDivider {
 	label: string;
 	/** where that is: the branch below, the merge base, a commit */
 	detail: string;
+	/** what the review starts from, as the Review view's header names it */
+	from: string;
 	/** moved off the merge base */
 	set: boolean;
 	/** the branch below in the stack, when the start isn't following it: it can be put back there */
@@ -262,6 +300,8 @@ export interface CommitGraph {
 	divider?: ReviewDivider;
 	/** how far the review is: of the commits above the review start, those viewed, and those changed since */
 	progress?: { viewed: number; total: number; changed: number };
+	/** what is checked out, and its pull request */
+	head?: { name: string; pr?: PullRequest };
 }
 
 /**
@@ -389,6 +429,7 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 		before: review.base?.sha ?? rows.find((r) => r.boundary)?.sha,
 		label: 'Review starts here',
 		detail: review.stackedOn ? `above ${review.stackedOn}, the branch below` : review.base ? `above ${short(review.base.sha)}` : `at the merge base with ${base}`,
+		from: review.stackedOn ? `${review.stackedOn} (branch below)` : review.base ? `after ${short(review.base.sha)} ${review.base.subject}` : `${base} (merge base)`,
 		set: review.base !== undefined,
 		below: review.stackedOn ? undefined : review.below,
 		fold: review.fold && { sha: review.fold.to.sha, count: review.fold.count },
@@ -399,7 +440,8 @@ export async function commitGraph(ctx: RootContext): Promise<CommitGraph> {
 	const progress = review && above.length ? {
 		viewed: above.filter((c) => review.reviewed.has(c.sha)).length, total: above.length, changed: above.filter((c) => review.amended.has(c.sha)).length,
 	} : undefined;
-	return { rows, colors, divider, progress, notes: notes.length ? notes : undefined, empty: steps ? undefined : [message('commits/empty', `No commits since ${base}`, { icon: 'info' })] };
+	const pr = stacked.find((s) => s.layer.current)?.layer.pr;
+	return { rows, colors, divider, progress, head: { name: head.name, pr }, notes: notes.length ? notes : undefined, empty: steps ? undefined : [message('commits/empty', `No commits since ${base}`, { icon: 'info' })] };
 }
 
 /** The graph's commits as the steps Next / Previous Commit walk through, in the configured order. */
@@ -456,10 +498,10 @@ export async function stackRoots(ctx: RootContext): Promise<Node[]> {
 		// how far through the branch the review is, by its commits
 		const commits = data ? await commitsBetween(git, fork, sha) : [];
 		const viewed = data && commits.length ? `${await viewedCount(git, data, commits)} of ${commits.length} viewed` : undefined;
-		const description = [layer.pr && `#${layer.pr.number}`, layer.pr?.draft && 'draft', behindParent && 'needs restack', layer.current && 'shown in Changes', viewed].filter(Boolean).join(' · ') || undefined;
+		const description = [layer.pr && `#${layer.pr.number}`, layer.pr?.draft && 'draft', behindParent && 'needs restack', layer.current && 'checked out', viewed].filter(Boolean).join(' · ') || undefined;
 		const onDisk = layer.current && head.head === WORKING_TREE;
 		const node: ComparisonNode = {
-			// the branch checked out is the Changes view's list: here it is only its place in the stack
+			// the branch checked out is This Branch's list: here it is only its place in the stack
 			kind: 'comparison', id, git, root, scope: true, leaf: layer.current,
 			icon: layer.current ? 'target' : 'git-branch',
 			label: layer.branch,
@@ -469,7 +511,7 @@ export async function stackRoots(ctx: RootContext): Promise<Node[]> {
 				layer.pr && `#${layer.pr.number} ${layer.pr.title}`,
 				layer.source === 'git' ? 'Stacked according to git history' : 'Stacked according to its pull request',
 				behindParent && `${layer.parent} has commits ${layer.branch} doesn't: restack it`,
-				layer.current && 'Checked out: its files are in the Changes view, its commits in the Commits view',
+				layer.current && 'Checked out: its files are under This Branch, and in the Review view to tick off',
 			].filter(Boolean).join('\n'),
 			// what the context menu offers: no checkout of the branch we're on
 			contextValue: ['betterdiff.layer', layer.current && 'current', layer.pr?.url && 'pr'].filter(Boolean).join('.'),

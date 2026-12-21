@@ -1,6 +1,6 @@
 # Better Diff — Plan
 
-Last updated: 2026-11-21.
+Last updated: 2026-12-18.
 
 ## Goals
 
@@ -36,6 +36,8 @@ src/scm.ts             follows the repository selected in the Source Control vie
 --- everything above has no vscode import and is unit-tested ---
 src/views/nodes.ts     tree nodes, lazy children, Next/Previous File and Commit (also no vscode)
 src/views/roots.ts     the top level of each view (also no vscode)
+src/views/graph.ts     the commits as the webviews draw them (also no vscode)
+src/views/graphView.ts the two webview views (media/graph.js): Commits (the stack's graph) and Review
 src/views/provider.ts  TreeDataProvider, status badges
 src/views/repositories.ts  the Repositories view: repositories and worktrees to pick from
 src/content.ts         the `betterdiff:` file system: a file at a commit (writable on the right of a diff), an empty side, a moved block
@@ -86,13 +88,21 @@ Decisions:
 - **An amended commit is compared as text**: the reviewed commit's SHA is kept, and its message and
   patch (without blob ids and line numbers, which a rebase alone changes) are diffed against the
   commit's as it is. Nothing to show once git has pruned the old commit.
+- **Two activity bar containers, by job.** Stack (the stack's map, This Branch, the graph,
+  repositories) says where a branch is and what a push would do; Review (one webview) is the
+  review of the branch checked out: a header (what, from where, how far, Continue) over one list,
+  by commit or by file. Before, one review was spread over three views that had to be kept in
+  agreement on screen (a count here, a filter row there, a line across the graph).
+- **The review's list by file is still the comparison `branch/base`**, though no tree shows it: its
+  id is what viewed files are kept under, so reviews from before the split are still there. This
+  Branch has its own (`branch/all`), which the review start doesn't move.
 - **Nodes are rebuilt on every refresh and found again by id** (`stack/<branch>/file:<path>`), so
   an open diff keeps its place in the list across refreshes.
 
 ## Done (0.0.1)
 
 - Branch, Stack and Commits views; tree and list layouts; status badges and +/− counts.
-- Working tree as the right side (editable), toggled from the Branch view.
+- Working tree as the right side (editable), toggled from the This Branch view (then the Branch view).
 - Next / Previous File and Commit, with keybindings and editor title buttons.
 - Stack from `gh` pull requests plus history; open a layer's pull request.
 - Moved code: dimming, labels, hover links, block compare, moved-line counts in the list.
@@ -111,7 +121,12 @@ Decisions:
 - **Check out while walking** (opt-in): `git switch --detach <sha>` per step so the right side is
   the real file with language features, and a "Return to <branch>" command. Refuse on a dirty
   tree.
-- **Compare any two refs**, and pin comparisons in the Branch view.
+- **Compare any two refs**, and pin comparisons in the Stack container.
+- **Review, after the split**: notes on lines and commits (comment threads), handed on when a
+  review is finished (as a prompt for an agent, or a review on the pull request through `gh`);
+  the review of a branch that isn't checked out in the Review view (today its files are ticked
+  under its row of the Stack view); files that only moved as a group to tick at once; pull
+  request checks and review state on the Stack view's rows, and a Restack action there.
 - **Review, next**: the diverged case (rebased or amended and not pushed) as a second lane in the
   graph; review state that travels with the repository (git notes or a ref) instead of the workspace.
 - **Moves in diffs other extensions open** (the built-in Git extension's and GitLens's `git:`

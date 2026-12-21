@@ -15,10 +15,10 @@ suite('review: the base', function () {
 		assert.equal((await state(context)).base?.sha, a);
 		await review.moveBase(1);
 		assert.equal((await state(context)).base?.sha, b);
-		// a row under the comparison says so, and resets it
+		// the comparison starts there, and the Review view's header says so
 		const base = await branchFiles(context);
-		const [note] = await childrenOf(base, LIST);
-		assert.ok(note.kind === 'message' && note.label.startsWith('Review starts after ') && note.label.endsWith(' b') && note.command?.command === 'betterdiff.review.resetStart');
+		await childrenOf(base, LIST);
+		assert.ok((await commitGraph(context())).divider?.from.endsWith(' b'));
 		assert.deepEqual(base.files!.map((f) => f.change.path), ['a.ts', 'c.ts'], 'the row is not a file');
 
 		await review.moveBase(-1);
@@ -95,7 +95,7 @@ suite('review: the base', function () {
 		s = await state(context);
 		assert.deepEqual([s.base?.sha, s.stackedOn], [d, undefined]);
 		base = await branchFiles(context);
-		assert.deepEqual([base.description?.startsWith('since '), base.contextValue], [true, 'betterdiff.comparison.reviewStart.stacked']);
+		assert.deepEqual([base.description?.startsWith('since '), (await commitGraph(context())).divider?.below], [true, 'feature']);
 		await review.setBase(a);
 		assert.equal((await state(context)).base?.sha, a, 'below the branch below, too');
 
@@ -108,7 +108,6 @@ suite('review: the base', function () {
 		assert.deepEqual(base.files!.map((f) => f.change.path), ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts']);
 		const pinned = await commitGraph(context());
 		assert.deepEqual([pinned.divider?.set, pinned.divider?.below], [false, 'feature']);
-		assert.equal((await branchFiles(context)).contextValue, 'betterdiff.comparison.stacked');
 		// and from there, or from a base that was set, back to the branch below
 		assert.equal(await review.canFollowStack(), 'feature');
 		await review.resetBase('default');

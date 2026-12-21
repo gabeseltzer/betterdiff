@@ -5,7 +5,7 @@ import { DiffOpener, type ShowOptions, positionOf } from './diffOpener';
 import { EditSaver, type SaveTo, type Saved } from './edit';
 import { type PullRequest, openPullRequests } from './git/github';
 import { tryRun } from './git/exec';
-import { checkoutBranch, entryAt, sameOnDisk, short } from './git/model';
+import { baseBranch, checkoutBranch, entryAt, sameOnDisk, short } from './git/model';
 import { type RebaseStart, interactiveRebase } from './git/rebase';
 import { LanguageForwarder } from './language/forward';
 import type { MoveIndex } from './moves/annotate';
@@ -18,19 +18,17 @@ import { blameLines, deletedLines, patchText, sinceReviewed } from './review/sta
 import { ReviewStore } from './review/store';
 import { type GitExtension, SelectionFollower } from './scm';
 import { BRANCH_COMPARISON, type CommitNode, type ComparisonNode, type Direction, type FileNode, type Node, type Settings, childrenOf, stepOf } from './views/nodes';
-import { GraphView } from './views/graphView';
+import { GraphView, type ReviewOptions } from './views/graphView';
 import { DiffTreeProvider, StatusDecorations } from './views/provider';
 import { RepositoriesProvider, describeRoot, rootIcon } from './views/repositories';
-import { type RootContext, branchRoots, commitGraph, commitRoots, stackRoots } from './views/roots';
+import { type RootContext, branchRoots, commitGraph, commitRoots, stackRoots, thisBranchRoots } from './views/roots';
 
 const PR_CACHE_MS = 5 * 60 * 1000;
 
 const config = () => vscode.workspace.getConfiguration('betterdiff');
 
-/** The commit open in the Commits view, which the Branch view's comparison follows. */
-let picked: { label: string; paths: Set<string> } | undefined;
-
-const scopeFiles = () => config().get<'filter' | 'dim' | 'off'>('review.scopeFiles', 'filter');
+/** How the Review view lists the review, kept per workspace. */
+const REVIEW_OPTIONS = 'betterdiff.review.options';
 
 function settings(): Settings {
 	const c = config();
@@ -38,15 +36,16 @@ function settings(): Settings {
 		layout: c.get<Settings['layout']>('fileLayout', 'tree'),
 		commitsOrder: c.get<Settings['commitsOrder']>('commits.order', 'oldestFirst'),
 		includeWorkingTree: c.get('includeWorkingTree', true),
-		scopeFilter: scopeFiles() === 'filter' ? picked?.paths : undefined,
-		scope: picked && scopeFiles() !== 'off' ? { label: picked.label, mode: scopeFiles() === 'filter' ? 'filter' : 'dim' } : undefined,
 	};
 }
 
 export interface Api {
 	/** for the integration tests */
-	readonly views: Record<'branch' | 'stack' | 'commits', DiffTreeProvider>;
+	readonly views: Record<'review' | 'branch' | 'stack' | 'commits', DiffTreeProvider>;
+	/** the Commits view: the stack's graph */
 	readonly graph: GraphView;
+	/** the Review view */
+	readonly reviewView: GraphView;
 	readonly opener: DiffOpener;
 	readonly decorator: MoveDecorator;
 	readonly review: ReviewController;
@@ -201,16 +200,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	};
 	const host = {
 		settings, movesFor, conflictsInMergeEditor: () => config().get('conflicts.openIn', 'mergeEditor') === 'mergeEditor',
-		viewedIn: (owner: ComparisonNode | CommitNode) => review.viewedIn(owner),
-		scopeDim: () => (scopeFiles() === 'dim' ? picked?.paths : undefined),
 	};
+	// what is ticked off: the Review view's lists, and the branches of the stack that aren't checked out
+	const ticking = { ...host, viewedIn: (owner: ComparisonNode | CommitNode) => review.viewedIn(owner) };
 	const providers = {
-		branch: new DiffTreeProvider(rootsWith(branchRoots), host),
-		stack: new DiffTreeProvider(rootsWith(stackRoots), host),
+		// the branch since the review start: the Review view's list by file (it has no tree of its own)
+		review: new DiffTreeProvider(rootsWith(async (ctx) => (await branchRoots(ctx, 'review')).filter((n) => n.id === BRANCH_COMPARISON)), ticking),
+		branch: new DiffTreeProvider(rootsWith(thisBranchRoots), host),
+		stack: new DiffTreeProvider(rootsWith(stackRoots), ticking),
 		commits: new DiffTreeProvider(rootsWith(commitRoots), host),
 	};
 	const views = {
-		branch: vscode.window.createTreeView('betterdiff.branch', { treeDataProvider: providers.branch, showCollapseAll: true, manageCheckboxStateManually: true }),
+		branch: vscode.window.createTreeView('betterdiff.branch', { treeDataProvider: providers.branch, showCollapseAll: true }),
 		stack: vscode.window.createTreeView('betterdiff.stack', { treeDataProvider: providers.stack, showCollapseAll: true, manageCheckboxStateManually: true }),
 	};
 	const repositories = new RepositoriesProvider(repos);
@@ -240,47 +241,104 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	const describeBranch = () => {
 		const name = repos.active && repos.entries.length > 1 ? path.basename(repos.active) : undefined;
 		showActiveRepository();
-		// that it follows the open commit is said by a row under Branch changes
 		views.branch.description = name;
 	};
-	// The commit opened in the graph: the branch comparison lists (or highlights) only its files.
-	const pick = (owner: ComparisonNode | CommitNode | undefined) => {
-		picked = owner?.kind === 'commit'
-			? { label: `${owner.commit.short} ${owner.commit.subject}`, paths: new Set((owner.files ?? []).flatMap(({ change }) => [change.path, ...(change.oldPath ? [change.oldPath] : [])])) }
-			: undefined;
-		void vscode.commands.executeCommand('setContext', 'betterdiff.commitPicked', picked !== undefined && scopeFiles() !== 'off');
-		providers.branch.refresh();
-		describeBranch();
-	};
-	// The Commits view is a graph in a webview. Its commits are the `commits` provider's nodes,
-	// which Next / Previous walk like any other view's.
-	const graph = new GraphView(context.extensionUri, {
+	const viewKeys = Object.keys(providers) as (keyof typeof providers)[];
+	// A node's id starts with the view it is in; the branch since the review start is the Review view's.
+	const keyOf = (id: string | undefined) => (id === undefined ? undefined
+		: id === BRANCH_COMPARISON || id.startsWith(BRANCH_COMPARISON + '/') ? 'review' as const
+			: viewKeys.find((k) => id.startsWith(k + '/')));
+	const reviewOptions = (): ReviewOptions => ({ group: 'commit', hideViewed: false, ...context.workspaceState.get<Partial<ReviewOptions>>(REVIEW_OPTIONS) });
+	// The Commits and Review views are webviews. Their commits are the `commits` provider's nodes,
+	// which Next / Previous walk like any other view's; the Review view's files, the `review` provider's.
+	const graphHost = {
 		graph: async () => {
 			const ctx = rootContext();
 			return ctx && commitGraph(ctx);
 		},
-		provider: providers.commits,
+		locate: async (id: string) => {
+			const key = keyOf(id);
+			return key && providers[key].locate(id);
+		},
 		settings,
 		movesFor,
-		open: (file) => show(file, { preserveFocus: true }),
+		open: (file: FileNode) => show(file, { preserveFocus: true }),
 		review: {
-			toggle: (sha) => review.setReviewed(sha),
-			moveStart: (dir) => review.moveBase(dir),
-			fold: () => review.fold(),
-			setViewed: (file, viewed) => review.setViewed(file, viewed),
-			viewedIn: (owner) => review.viewedIn(owner),
+			toggle: (sha: string) => review.setReviewed(sha),
+			setViewed: (file: FileNode, viewed: boolean) => review.setViewed(file, viewed),
+			viewedIn: (owner: ComparisonNode | CommitNode) => review.viewedIn(owner),
 		},
 		showChanged,
-		pick,
-	});
-	const viewKeys = Object.keys(providers) as (keyof typeof providers)[];
+	};
+	const graph = new GraphView(context.extensionUri, graphHost);
+	const reviewView = new GraphView(context.extensionUri, {
+		...graphHost,
+		branch: async () => {
+			const [node] = await providers.review.roots();
+			return node?.kind === 'comparison' ? node : undefined;
+		},
+		order: () => config().get<Settings['commitsOrder']>('review.order', 'newestFirst'),
+		left: async () => (await unviewedIn('commit') ?? await unviewedIn('file')) !== undefined,
+		label: () => (repos.active && repos.entries.length > 1 ? path.basename(repos.active) : undefined),
+		options: reviewOptions,
+		setOptions: (change) => void context.workspaceState.update(REVIEW_OPTIONS, { ...reviewOptions(), ...change }),
+	}, 'review');
 
+	// The diffs a window had open when it was loaded again are tabs of ours with no file behind
+	// them: each is given the file of a list that opens as that diff, so it is walked and ticked
+	// from as before. The Review view's lists first: its files are the ones that are ticked.
+	let adopting = false;
+	/** the diffs no list has a file for (of a commit that is gone, say): not looked for again */
+	const orphans = new Set<string>();
+	const adoptRestored = async () => {
+		const pending = () => opener.unlinked().filter(([l, r]) => !orphans.has(`${l.toString()}\n${r.toString()}`));
+		if (adopting || pending().length === 0) {
+			return;
+		}
+		adopting = true;
+		try {
+			const s = settings();
+			const owners = (await Promise.all([providers.review, providers.commits, providers.stack, providers.branch].map((p) => p.roots().catch(() => []))))
+				.flat().filter((n): n is ComparisonNode | CommitNode => n.kind === 'comparison' || n.kind === 'commit');
+			for (const [left, right] of pending()) {
+				const key = `${left.toString()}\n${right.toString()}`;
+				const name = (right.scheme === 'file' ? vscode.workspace.asRelativePath(right, false) : right.path.slice(1)).replace(/\\/g, '/');
+				for (const owner of owners) {
+					// a commit's diff names the commit: the files of the others aren't asked for
+					if (owner.kind === 'commit' && !key.includes(owner.commit.sha)) {
+						continue;
+					}
+					await childrenOf(owner, s).catch(() => []);
+					const file = owner.files?.find((f) => {
+						if (!name.endsWith(f.change.path)) {
+							return false;
+						}
+						const sides = opener.sides(f);
+						return sides.left.toString() === left.toString() && sides.right.toString() === right.toString();
+					});
+					if (file) {
+						opener.adopt(file, left, right);
+						break;
+					}
+				}
+				if (opener.unlinked().some(([l, r]) => `${l.toString()}\n${r.toString()}` === key)) {
+					orphans.add(key);
+				}
+			}
+		} finally {
+			adopting = false;
+		}
+		await updateActive();
+	};
 	const refreshViews = () => {
+		orphans.clear(); // the lists changed: one of them may have the file now
+		void adoptRestored().catch(() => { });
 		moves.forgetWorkingTree();
 		for (const key of viewKeys) {
 			providers[key].refresh();
 		}
 		graph.refresh();
+		reviewView.refresh();
 		repositories.refresh();
 		describeBranch();
 		// an amend since the last look keeps the files it left as they were reviewed viewed
@@ -295,7 +353,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	// Nodes are rebuilt on every refresh, so a diff opened earlier holds an old one: find it
 	// again by its id, which starts with the view it is in.
 	const current = async (node: Pick<FileNode, 'id'> | undefined) => {
-		const key = viewKeys.find((k) => node?.id.startsWith(k + '/'));
+		const key = keyOf(node?.id);
 		const fresh = node && key ? await providers[key].locate(node.id) : undefined;
 		return key && fresh ? { key, node: fresh } : undefined;
 	};
@@ -322,19 +380,38 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	// its file is viewed, whether its commit changed since it was viewed, and how far the review is.
 	const position = vscode.window.createStatusBarItem('betterdiff.position', vscode.StatusBarAlignment.Left, 0);
 	position.name = 'Better Diff';
-	position.command = 'betterdiff.commits.focus';
+	position.command = 'betterdiff.review.focus';
 	const setContext = (key: string, value: boolean) => void vscode.commands.executeCommand('setContext', key, value);
 	let updating = 0;
+	// The file a diff's tick goes to. The lists of This Branch are not ticked off, but All changes
+	// is the review's own list by file while the review starts where the branch does: then it is
+	// that file (the two open as the same diff). Otherwise none.
+	const tickable = async (node: FileNode): Promise<FileNode | undefined> => {
+		if (keyOf(node.id) !== 'branch') {
+			return node;
+		}
+		const [root] = await providers.review.roots();
+		const { owner } = node;
+		if (owner.id !== 'branch/all' || root?.kind !== 'comparison' || root.cmp.base !== owner.cmp.base || root.cmp.head !== owner.cmp.head) {
+			return undefined;
+		}
+		await childrenOf(root, settings());
+		return root.files?.find((f) => f.change.path === node.change.path);
+	};
 	async function updateActive(): Promise<void> {
 		const turn = ++updating;
 		const fresh = (await current(opener.active()))?.node;
 		const node = fresh?.kind === 'file' ? fresh : undefined;
-		const [viewed, state] = node ? await Promise.all([review.viewedIn(node.owner).catch(() => new Set<string>()), review.current().then((at) => at?.state, () => undefined)]) : [];
+		const ticked = node && await tickable(node).catch(() => undefined);
+		const [viewed, state] = node ? await Promise.all([
+			ticked ? review.viewedIn(ticked.owner).catch(() => new Set<string>()) : undefined, review.current().then((at) => at?.state, () => undefined),
+		]) : [];
 		if (turn !== updating) {
 			return; // a newer one is on its way
 		}
 		const changed = node?.owner.kind === 'commit' && state?.amended.has(node.owner.commit.sha) === true;
-		setContext('betterdiff.activeViewed', node !== undefined && viewed?.has(node.change.path) === true);
+		setContext('betterdiff.activeReviewable', ticked !== undefined);
+		setContext('betterdiff.activeViewed', ticked !== undefined && viewed?.has(ticked.change.path) === true);
 		setContext('betterdiff.activeChanged', changed);
 		setContext('betterdiff.sinceViewed', sinceMode && changed);
 		if (!node) {
@@ -347,7 +424,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			`$(diff) ${at ? `file ${at.at} of ${at.of}` : path.basename(node.change.path)}`,
 			above.length > 0 && `${above.filter((c) => state?.reviewed.has(c.sha)).length} of ${above.length} commits viewed`,
 		].filter(Boolean).join(' · ');
-		position.tooltip = 'Better Diff: where the diff in front is in its list, and how far the review of the branch is. Click for the Commits view.';
+		position.tooltip = 'Better Diff: where the diff in front is in its list, and how far the review of the branch is. Click for the Review view.';
 		position.show();
 	}
 
@@ -355,14 +432,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 	// when it is opened, when its tab is come back to, and when the view comes into sight.
 	const selectRow = async (node: FileNode | undefined) => {
 		const at = await current(node);
-		if (node && at?.key === 'commits') {
-			graph.select(node);
-		} else if (at && at.key !== 'commits' && views[at.key].visible) {
+		if (node && (at?.key === 'commits' || at?.key === 'review')) {
+			// a commit's file is a row of the graph and of the review by commit
+			if (at.key === 'commits') {
+				graph.select(node);
+			}
+			reviewView.select(node);
+		} else if (at && at.key !== 'commits' && at.key !== 'review' && views[at.key].visible) {
 			await Promise.resolve(views[at.key].reveal(at.node, { select: true, focus: false })).catch(() => { });
 		}
 	};
 	const selectActive = () => void selectRow(opener.active()).catch(() => { });
 	graph.onShown = selectActive;
+	reviewView.onShown = selectActive;
 
 	const open = async (node: FileNode, announceStep: boolean) => {
 		await show(node);
@@ -406,11 +488,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		const from = await current(opener.active());
 		const step = stepOf(from?.node);
 		let next: FileNode | undefined;
-		if (byCommit && !step) {
-			// not in a commit yet: start the walk
-			next = await providers.commits.firstFile();
+		if (byCommit && !step && dir === -1) {
+			next = undefined; // not in a commit yet: none is before it
+		} else if (byCommit && !step) {
+			// not in a commit yet: start the walk. From the Review view, where the review is; else at the stack's first commit
+			next = (reviewView.visible ? await unviewedIn('commit') : undefined) ?? await providers.commits.firstFile();
 		} else if (from) {
 			next = byCommit ? await providers[from.key].nextStep(from.node, dir) : await providers[from.key].nextFile(from.node, dir);
+		}
+		// From the Review view the walk is of the review: it ends where the commits it lists do.
+		if (byCommit && next && from?.key === 'commits' && reviewView.visible && await inReview(step) && !await inReview(stepOf(next))) {
+			vscode.window.setStatusBarMessage(dir === 1 ? 'Last commit of the review' : 'First commit of the review', 3000);
+			return;
 		}
 		if (!next) {
 			vscode.window.setStatusBarMessage(byCommit ? (dir === 1 ? 'No next commit' : 'No previous commit') : (dir === 1 ? 'Last file' : 'First file'), 3000);
@@ -420,16 +509,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		await open(next, stepOf(next) !== step);
 	};
 
-	// The file of the diff in front is viewed: on to the next one. In the Commits view the last
-	// file of a commit leads to the next commit's first, and the commit is then viewed too.
+	// A commit the review lists: of the checked-out branch, above the review start.
+	async function inReview(step: ReturnType<typeof stepOf>): Promise<boolean> {
+		if (step?.kind !== 'commit') {
+			return step !== undefined;
+		}
+		const state = (await review.current())?.state;
+		return state?.patchIds.has(step.commit.sha) === true && !state.folded.has(step.commit.sha);
+	}
+	// The file of the diff in front is viewed: on to the next one. In a list of commits the last
+	// file of a commit leads to the next commit's first, and the commit is then viewed too. The
+	// review's last commit is where it ends: the walk doesn't go on into the branch above.
 	const markViewed = async (viewed: boolean, thenNext: boolean) => {
 		const from = await current(opener.active());
 		if (from?.node.kind !== 'file') {
 			return;
 		}
-		await review.setViewed(from.node, viewed);
+		const ticked = await tickable(from.node);
+		if (!ticked) {
+			vscode.window.setStatusBarMessage(`${from.node.owner.kind === 'comparison' ? from.node.owner.label : 'This list'} is not ticked off: the Review view is`, 4000);
+			return;
+		}
+		// where the walk goes next, asked before the tick: the tick draws the lists again, and this file's node is then of the old ones
+		const next = thenNext && from.key === 'commits' ? await providers.commits.nextFile(from.node, 1) : undefined;
+		const last = next !== undefined && await inReview(stepOf(from.node)) && !await inReview(stepOf(next));
+		await review.setViewed(ticked, viewed);
 		if (thenNext) {
-			await move(1, false);
+			if (last) {
+				vscode.window.setStatusBarMessage('Last file of the review', 3000);
+			} else {
+				await move(1, false);
+			}
 		}
 		await updateActive();
 	};
@@ -473,7 +583,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		} else if (at !== -1 && at + 1 < touching.length) {
 			next = touching[at + 1];
 		} else if (at === touching.length - 1) {
-			const final = await providers.branch.locate(`${BRANCH_COMPARISON}/file:${file}`);
+			const final = await providers.review.locate(`${BRANCH_COMPARISON}/file:${file}`);
 			next = final?.kind === 'file' ? final : undefined;
 		}
 		if (!next) {
@@ -494,7 +604,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		if (sha) {
 			await run(sha);
 		} else {
-			vscode.window.setStatusBarMessage('Open a commit\'s diff, or use the commit\'s row in the Commits view', 4000);
+			vscode.window.setStatusBarMessage('Open a commit\'s diff, or use the commit\'s row in the Review view', 4000);
 		}
 	};
 
@@ -517,12 +627,117 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		terminal.sendText(`git ${plan.args.join(' ')}`);
 	});
 
+	// The first file that isn't viewed yet: by commit in the order they are walked (the commits
+	// above the review start), or of the branch's files.
+	async function unviewedIn(group: ReviewOptions['group']): Promise<FileNode | undefined> {
+		const s = settings();
+		const unviewed = async (owner: ComparisonNode | CommitNode) => {
+			await childrenOf(owner, s);
+			const viewed = await review.viewedIn(owner).catch(() => new Set<string>());
+			return owner.files?.find((f) => !viewed.has(f.change.path));
+		};
+		if (group === 'file') {
+			const [node] = await providers.review.roots();
+			return node?.kind === 'comparison' ? unviewed(node) : undefined;
+		}
+		const state = (await review.current())?.state;
+		for (const step of await providers.commits.roots()) {
+			const inReview = step.kind === 'commit' ? state?.patchIds.has(step.commit.sha) === true && !state.folded.has(step.commit.sha) && !state.reviewed.has(step.commit.sha)
+				: step.kind === 'comparison';
+			const file = inReview && (step.kind === 'commit' || step.kind === 'comparison') ? await unviewed(step) : undefined;
+			if (file) {
+				return file;
+			}
+		}
+		return undefined;
+	}
+	// In the list the Review view shows; with all of that viewed, in the other one (a file with
+	// uncommitted changes is no commit's; a commit that a later one undid is no file's).
+	const continueReview = async () => {
+		const { group } = reviewOptions();
+		const next = await unviewedIn(group) ?? await unviewedIn(group === 'file' ? 'commit' : 'file');
+		if (next) {
+			await open(next, true);
+		} else {
+			vscode.window.setStatusBarMessage('Nothing left to view', 3000);
+		}
+	};
+
+	// Where the review starts: the branch below in the stack, the merge base, past the viewed
+	// commits right above it, or after any commit of the branch.
+	const setStart = async () => {
+		const at = await review.current();
+		if (!at) {
+			return void vscode.window.showInformationMessage('There is no review to start: check out a branch that has a base branch.');
+		}
+		const { state } = at;
+		type Pick = vscode.QuickPickItem & { run?: () => Promise<unknown> };
+		const below = state.stackedOn ?? state.below;
+		const ctx = rootContext();
+		const base = (ctx && await baseBranch(ctx.git, ctx.baseBranch).catch(() => undefined)) || 'the base branch';
+		const all = state.commits.length;
+		const commits = (n: number) => (n === 1 ? '1 commit' : `${n} commits`);
+		const now = (on: boolean) => (on ? '$(check) ' : '');
+		const atBase = !state.base;
+		// Each choice says what the review is then of: that is what picking a start decides.
+		const items: Pick[] = [
+			...(below ? [{
+				label: `${now(state.stackedOn !== undefined)}$(layers) ${below} (branch below)`,
+				description: state.stackedOn ? `${commits(all - state.folded.size)} to review` : undefined,
+				detail: `Review only this branch's own commits: the ones on top of ${below}. Follows ${below} as it changes.`,
+				run: () => review.resetBase('default'),
+			}] : []),
+			{
+				label: `${now(atBase)}$(git-merge) ${base} (merge base)`,
+				description: `${commits(all)} to review`,
+				detail: below ? `Review everything since ${base}, the commits of the branches below included.` : `Review every commit of the branch: all it changed since it forked from ${base}.`,
+				run: () => review.resetBase(),
+			},
+			...(state.fold ? [{
+				label: `$(check-all) After the ${state.fold.count === 1 ? 'commit' : `${state.fold.count} commits`} already viewed`,
+				description: `${state.fold.to.short} ${state.fold.to.subject}`,
+				detail: 'Leave out the viewed commits right above the start, so the list by file shows only what is left.',
+				run: () => review.fold(),
+			}] : []),
+			{ label: 'After a commit: leave it and the ones before it out', kind: vscode.QuickPickItemKind.Separator },
+			...state.commits.map((c, i): Pick => ({
+				label: `${now(state.base?.sha === c.sha && !state.stackedOn)}$(git-commit) ${c.subject}`,
+				description: `${c.short} · ${all - i - 1 === 0 ? 'nothing' : commits(all - i - 1)} to review`,
+				run: () => review.setBase(c.sha),
+			})).reverse(),
+		];
+		const picked = await vscode.window.showQuickPick(items, {
+			title: 'Review from…',
+			placeHolder: 'Where the review starts. Commits before it are left out of the review; the list by file shows the changes since it.',
+			matchOnDescription: true,
+		});
+		await picked?.run?.();
+	};
+
+	// Where the review ends: the files as they are on disk, or the last commit.
+	const setEnd = async () => {
+		const on = settings().includeWorkingTree;
+		const head = (await review.current().catch(() => undefined))?.state.commits.at(-1)?.short;
+		type Pick = vscode.QuickPickItem & { value: boolean };
+		const items: Pick[] = [
+			{ label: `${on ? '$(check) ' : ''}$(edit) Working tree`, description: 'the files on disk', detail: 'Uncommitted changes are part of the review, and the right side of a diff is the file itself: it can be edited.', value: true },
+			{ label: `${on ? '' : '$(check) '}$(git-commit) Last commit`, description: head, detail: 'Only what is committed. Uncommitted changes are left out.', value: false },
+		];
+		const picked = await vscode.window.showQuickPick(items, { title: 'Review to…', placeHolder: 'Where the review ends. This is the same setting as Toggle Uncommitted Changes: it goes for every view.' });
+		if (picked && picked.value !== on) {
+			await config().update('includeWorkingTree', picked.value, vscode.ConfigurationTarget.Global);
+		}
+	};
+
 	const toggle = async (key: string, values: [unknown, unknown]) => {
 		const c = config();
 		await c.update(key, c.get(key) === values[0] ? values[1] : values[0], vscode.ConfigurationTarget.Global);
 	};
 
+	// the tabs of a window that was loaded again: at once, and as they are restored
+	void adoptRestored().catch(() => { });
 	context.subscriptions.push(
+		vscode.window.tabGroups.onDidChangeTabs(() => void adoptRestored().catch(() => { })),
 		repos, decorator, reviewDecorator, opener, saver, languages, ...Object.values(views), repositoriesView, position,
 		opener.onDidChangeActive(() => void updateActive()),
 		vscode.commands.registerCommand('betterdiff.save', () => saver.saveActive()),
@@ -535,9 +750,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		opener.onDidChangeActive(selectActive),
 		views.branch.onDidChangeVisibility((v) => v.visible && selectActive()),
 		views.stack.onDidChangeVisibility((v) => v.visible && selectActive()),
-		views.branch.onDidChangeCheckboxState(checked),
 		views.stack.onDidChangeCheckboxState(checked),
 		vscode.window.registerWebviewViewProvider('betterdiff.commits', graph),
+		vscode.window.registerWebviewViewProvider('betterdiff.review', reviewView),
 		vscode.workspace.registerFileSystemProvider(SCHEME, content, { isCaseSensitive: true }), content,
 		vscode.window.registerFileDecorationProvider(new StatusDecorations()),
 		repos.onDidChange(refreshViews),
@@ -546,7 +761,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 				decorator.enabled = config().get('moves.enabled', true);
 				opener.editable = config().get('edit.enabled', true);
 				configureLanguages();
-				void vscode.commands.executeCommand('setContext', 'betterdiff.commitPicked', picked !== undefined && scopeFiles() !== 'off');
 				refreshViews();
 				opener.redecorate();
 			}
@@ -614,7 +828,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 			}
 		}),
 		vscode.commands.registerCommand('betterdiff.review.showChanged', onCommit(showChanged)),
-		vscode.commands.registerCommand('betterdiff.review.clearPick', () => pick(undefined)),
+		vscode.commands.registerCommand('betterdiff.review.setStart', setStart),
+		vscode.commands.registerCommand('betterdiff.review.continue', continueReview),
 		vscode.commands.registerCommand('betterdiff.review.viewedNext', () => markViewed(true, true)),
 		vscode.commands.registerCommand('betterdiff.review.unmarkViewed', () => markViewed(false, false)),
 		vscode.commands.registerCommand('betterdiff.review.sinceViewed', () => setSinceMode(true)),
@@ -623,6 +838,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 		vscode.commands.registerCommand('betterdiff.rebase.beforeCommit', rebase),
 		vscode.commands.registerCommand('betterdiff.rebase.atCommit', rebase),
 		vscode.commands.registerCommand('betterdiff.toggleFileLayout', () => toggle('fileLayout', ['tree', 'list'])),
+		vscode.commands.registerCommand('betterdiff.review.setEnd', setEnd),
 		vscode.commands.registerCommand('betterdiff.toggleWorkingTree', () => toggle('includeWorkingTree', [true, false])),
 		vscode.commands.registerCommand('betterdiff.toggleConflictView', () => toggle('conflicts.openIn', ['mergeEditor', 'diff'])),
 		vscode.commands.registerCommand('betterdiff.toggleMoves',() => toggle('moves.enabled', [true, false])),
@@ -684,7 +900,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 
 	await repos.discover();
 	followSourceControl(context, repos);
-	return { views: providers, graph, opener, decorator, review, saver, languages, reviewDecorator, repositories: repos, refresh: () => repos.discover() };
+	return { views: providers, graph, reviewView, opener, decorator, review, saver, languages, reviewDecorator, repositories: repos, refresh: () => repos.discover() };
 }
 
 /**

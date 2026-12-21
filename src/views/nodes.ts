@@ -41,7 +41,6 @@ export interface ComparisonNode extends Owner {
 	tooltip?: string;
 	icon: string;
 	contextValue?: string;
-	expanded?: boolean;
 	/** the commits it is the changes of: a file viewed in it is viewed in those of them that changed it */
 	commits?: { base: string; head: string };
 	pr?: PullRequest;
@@ -58,10 +57,6 @@ export interface ComparisonNode extends Owner {
 	replay?: { oldBase: string; newBase: string; newBaseLabel: string; tip: string; tipLabel: string };
 	/** said in place of "No changes" */
 	emptyLabel?: string;
-	/** said as the first rows under it: what narrows it, with the command that undoes that */
-	notes?: MessageNode[];
-	/** its row says how many of its files are viewed, once they are loaded */
-	progress?: boolean;
 	/** it has no rows under it: its files are another view's (the stack's branch that is checked out) */
 	leaf?: boolean;
 }
@@ -89,13 +84,9 @@ export interface Settings {
 	layout: 'tree' | 'list';
 	commitsOrder: 'oldestFirst' | 'newestFirst';
 	includeWorkingTree: boolean;
-	/** a commit is picked in the Commits view: the branch comparison lists only the files it changed */
-	scopeFilter?: ReadonlySet<string>;
-	/** the picked commit, when the branch comparison follows it (lists its files only, or dims the others): said as a row */
-	scope?: { label: string; mode: 'filter' | 'dim' };
 }
 
-/** The comparison of the Branch view that the review base moves and a picked commit filters. */
+/** The comparison the Review view lists by file: the branch since the review start. */
 export const BRANCH_COMPARISON = 'branch/base';
 
 export const message = (id: string, label: string, extra: Partial<MessageNode> = {}): MessageNode => ({ kind: 'message', id, label, ...extra });
@@ -140,11 +131,7 @@ async function load(node: Node, settings: Settings): Promise<Node[]> {
 	switch (node.kind) {
 		case 'comparison':
 		case 'commit': {
-			let changes = await changedFiles(node.git, node.cmp.base, node.cmp.head);
-			const only = node.id === BRANCH_COMPARISON ? settings.scopeFilter : undefined;
-			if (only) {
-				changes = changes.filter((c) => only.has(c.path) || (c.oldPath !== undefined && only.has(c.oldPath)));
-			}
+			const changes = await changedFiles(node.git, node.cmp.base, node.cmp.head);
 			if (node.kind === 'comparison' && node.conflicts) {
 				for (const c of changes) {
 					c.conflict = node.conflicts.has(c.oldPath ?? c.path) || node.conflicts.has(c.path) || undefined;
@@ -152,17 +139,8 @@ async function load(node: Node, settings: Settings): Promise<Node[]> {
 			}
 			const files = fileNodes(node, changes, settings.layout);
 			const nodes: Node[] = [];
-			if (node.kind === 'comparison') {
-				nodes.push(...(node.notes ?? []).map((n) => ({ ...n, parent: node })));
-			}
-			if (node.id === BRANCH_COMPARISON && settings.scope) {
-				// a list that follows the open commit says so, where it can be stopped
-				nodes.push(message(`${node.id}/scope`, `${settings.scope.mode === 'filter' ? 'Only files of' : 'Highlighting files of'} ${settings.scope.label}`, {
-					parent: node, description: 'Show all', icon: 'filter', command: { command: 'betterdiff.review.clearPick', title: 'Show All Files' },
-				}));
-			}
 			if (files.length === 0) {
-				nodes.push(message(`${node.id}/empty`, only ? 'No files of the open commit are in this comparison' : (node.kind === 'comparison' && node.emptyLabel) || 'No changes', { parent: node }));
+				nodes.push(message(`${node.id}/empty`, (node.kind === 'comparison' && node.emptyLabel) || 'No changes', { parent: node }));
 			}
 			return [...nodes, ...files];
 		}

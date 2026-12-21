@@ -80,7 +80,7 @@ export class Repositories implements vscode.Disposable {
 
 	/**
 	 * git in the active repository. A repeated command is answered from memory until the next
-	 * change, so the three views share what they ask.
+	 * change, so the views share what they ask.
 	 */
 	session(): Git | undefined {
 		if (!this.activeRoot) {

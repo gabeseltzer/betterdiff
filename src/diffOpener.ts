@@ -1,7 +1,7 @@
 // Opens a changed file as a side-by-side diff, and knows which of our diffs is in front.
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { type ContentProvider, editableUri, emptyUri, revUri } from './content';
+import { type ContentProvider, SCHEME, editableUri, emptyUri, revUri } from './content';
 import { WORKING_TREE, short } from './git/model';
 import { type MoveIndex, annotationAt, lineSpan } from './moves/annotate';
 import type { DecoratedSide, MoveDecorator, Side } from './moves/decorator';
@@ -273,6 +273,28 @@ export class DiffOpener implements vscode.Disposable {
 			}
 		}
 		return undefined;
+	}
+
+	/**
+	 * The diffs of ours in tabs that no file is known for: the ones the window had open when it was
+	 * loaded again. Each as [left, right].
+	 */
+	unlinked(): [vscode.Uri, vscode.Uri][] {
+		const pairs: [vscode.Uri, vscode.Uri][] = [];
+		for (const group of vscode.window.tabGroups.all) {
+			for (const { input } of group.tabs) {
+				if (input instanceof vscode.TabInputTextDiff && (input.original.scheme === SCHEME || input.modified.scheme === SCHEME) && !this.shown.has(pairKey(input.original, input.modified))) {
+					pairs.push([input.original, input.modified]);
+				}
+			}
+		}
+		return pairs;
+	}
+
+	/** The diff of `left` and `right` in a tab is `node`'s: Next / Previous and its checkbox work from it again. */
+	adopt(node: FileNode, left: vscode.Uri, right: vscode.Uri): void {
+		this.shown.set(pairKey(left, right), node);
+		this.tabsChanged();
 	}
 
 	/** The file whose diff is in front in the active editor group. */
